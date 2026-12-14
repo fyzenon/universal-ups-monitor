@@ -1,0 +1,37 @@
+# ups-monitor configuration
+# Copy to ups-monitor.conf and edit. All keys are optional.
+# The GUI edits this file too. Saving from the GUI rewrites it and does not
+# keep comments.
+
+# How often to read the UPS, in seconds.
+poll_interval_seconds = 5
+
+# A reading is stale when no complete read (AC state + charge) arrived
+# within this many seconds. Stale readings never trigger a shutdown.
+stale_after_seconds = 30
+
+# Shutdown threshold in percent. "off" disables the threshold.
+shutdown_threshold_percent = off
+
+# Wait this many seconds after the threshold before shutdown.
+# 0 means no delay. The delay is cancelled if AC returns or readings go stale.
+shutdown_delay_seconds = 0
+
+# Warning period passed to Windows shutdown, in seconds.
+shutdown_warning_seconds = 30
+
+# Dry run logs "would shut down" and never shuts down.
+dry_run = true
+
+# Explicit switch for real shutdown. Requires dry_run = false.
+# The controlled on-battery test passed on 2026-12-14. Real shutdown still
+# needs both settings. Test it with a high threshold and a warning period.
+enable_shutdown = false
+
+# After a shutdown trigger, the latch clears only when AC returns and the
+# charge is above threshold + 5% (capped at 100%) for this many seconds.
+latch_reset_seconds = 60
+
+# Visible files. The log is appended; the status file is replaced each poll.
+log_path = ups-monitor.log
+status_path = ups-status.txt

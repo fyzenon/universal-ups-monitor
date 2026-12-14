@@ -1,0 +1,6 @@
+/target
+/ups-monitor.log
+/ups-status.txt
+/ups-status.tmp
+/controlled-test.log
+/controlled-test-status.txt
