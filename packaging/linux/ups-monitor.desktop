@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=UPS Monitor
+GenericName=UPS monitor
+Comment=Monitor a USB HID UPS
+Exec=ups-monitor
+Icon=ups-monitor
+Terminal=false
+Categories=Utility;System;
+StartupNotify=false
+StartupWMClass=ups-monitor

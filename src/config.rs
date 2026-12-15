@@ -9,6 +9,8 @@ pub struct Config {
     pub shutdown_warning_seconds: u64,
     pub dry_run: bool,
     pub enable_shutdown: bool,
+    pub start_with_os: bool,
+    pub start_minimized: bool,
     pub latch_reset_seconds: u64,
     pub log_path: PathBuf,
     pub status_path: PathBuf,
@@ -24,6 +26,8 @@ impl Default for Config {
             shutdown_warning_seconds: 30,
             dry_run: true,
             enable_shutdown: false,
+            start_with_os: false,
+            start_minimized: false,
             latch_reset_seconds: 60,
             log_path: PathBuf::from("ups-monitor.log"),
             status_path: PathBuf::from("ups-status.txt"),
@@ -77,6 +81,10 @@ impl Config {
                 }
                 "dry_run" => cfg.dry_run = parse_bool(value, key, idx)?,
                 "enable_shutdown" => cfg.enable_shutdown = parse_bool(value, key, idx)?,
+                "start_with_os" | "start_with_windows" => {
+                    cfg.start_with_os = parse_bool(value, key, idx)?
+                }
+                "start_minimized" => cfg.start_minimized = parse_bool(value, key, idx)?,
                 "latch_reset_seconds" => {
                     cfg.latch_reset_seconds = parse_u64(value, key, idx)?
                 }
@@ -87,6 +95,44 @@ impl Config {
         }
         cfg.validate()?;
         Ok(cfg)
+    }
+
+    /// Write the config file. The GUI uses this on both platforms.
+    pub fn save(path: &Path, c: &Config) -> std::io::Result<()> {
+        let text = format!(
+            "# ups-monitor configuration\n\
+             # Written by the GUI. Comments are not kept.\n\
+             \n\
+             poll_interval_seconds = {}\n\
+             stale_after_seconds = {}\n\
+             shutdown_threshold_percent = {}\n\
+             shutdown_delay_seconds = {}\n\
+             shutdown_warning_seconds = {}\n\
+             dry_run = {}\n\
+             enable_shutdown = {}\n\
+             start_with_os = {}\n\
+             start_minimized = {}\n\
+             latch_reset_seconds = {}\n\
+             log_path = {}\n\
+             status_path = {}\n",
+            c.poll_interval_seconds,
+            c.stale_after_seconds,
+            c.shutdown_threshold_percent
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "off".to_string()),
+            c.shutdown_delay_seconds,
+            c.shutdown_warning_seconds,
+            c.dry_run,
+            c.enable_shutdown,
+            c.start_with_os,
+            c.start_minimized,
+            c.latch_reset_seconds,
+            c.log_path.display(),
+            c.status_path.display(),
+        );
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, path)
     }
 
     pub fn validate(&self) -> Result<(), String> {

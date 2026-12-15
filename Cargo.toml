@@ -2,10 +2,11 @@
 name = "ups-monitor"
 version = "0.1.0"
 edition = "2021"
-description = "CyberPower SX650U UPS monitor with a Windows GUI and taskbar icon"
+description = "USB HID UPS monitor with a GUI and tray icon"
+repository = "https://github.com/fyzenon/universal-ups-monitor"
 license = "MIT"
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_HumanInterfaceDevice",
@@ -16,6 +17,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Console",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
     "Win32_System_Shutdown",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
@@ -25,6 +27,16 @@ windows-sys = { version = "0.101", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+libc = "0.2"
 
 [profile.release]
 opt-level = "s"

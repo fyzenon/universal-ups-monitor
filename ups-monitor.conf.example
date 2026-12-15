@@ -17,7 +17,8 @@ shutdown_threshold_percent = off
 # 0 means no delay. The delay is cancelled if AC returns or readings go stale.
 shutdown_delay_seconds = 0
 
-# Warning period passed to Windows shutdown, in seconds.
+# Warning period passed to the platform shutdown operation, in seconds.
+# Linux rounds this up to whole minutes for the `shutdown` command.
 shutdown_warning_seconds = 30
 
 # Dry run logs "would shut down" and never shuts down.
@@ -27,6 +28,13 @@ dry_run = true
 # The controlled on-battery test passed on 2026-12-14. Real shutdown still
 # needs both settings. Test it with a high threshold and a warning period.
 enable_shutdown = false
+
+# Start the app when you sign in, and start with only the tray icon.
+# The GUI edits these too. Windows writes a current-user Run entry; Linux
+# writes an XDG autostart entry. start_with_windows is accepted as a legacy
+# name for start_with_os.
+start_with_os = false
+start_minimized = false
 
 # After a shutdown trigger, the latch clears only when AC returns and the
 # charge is above threshold + 5% (capped at 100%) for this many seconds.

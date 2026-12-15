@@ -1,6 +1,19 @@
-/target
+/target/
+/.freebuff/
+
+# Runtime files
 /ups-monitor.log
 /ups-status.txt
 /ups-status.tmp
 /controlled-test.log
 /controlled-test-status.txt
+*.tmp
+
+# Release output. Upload these files to GitHub Releases; do not commit them.
+/release/windows/*
+!/release/windows/.gitkeep
+/release/linux/*
+!/release/linux/.gitkeep
+*.zip
+*.AppImage
+*.AppDir/

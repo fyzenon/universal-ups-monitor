@@ -1,0 +1,139 @@
+name: Linux AppImage
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "packaging/linux/**"
+      - ".github/workflows/linux.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "packaging/linux/**"
+      - ".github/workflows/linux.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build Linux AppImage
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            patchelf \
+            desktop-file-utils \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxi-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libgl1-mesa-dev \
+            libegl1-mesa-dev
+
+      - name: Test
+        run: cargo test --all-targets
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Download AppImage tools
+        run: |
+          mkdir -p "$RUNNER_TEMP/appimage-tools"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/appimage-tools/linuxdeploy-x86_64.AppImage" \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fL --retry 3 -o "$RUNNER_TEMP/appimage-tools/appimagetool-x86_64.AppImage" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimage-tools/"*.AppImage
+
+      - name: Build AppImage
+        env:
+          LINUXDEPLOY: ${{ runner.temp }}/appimage-tools/linuxdeploy-x86_64.AppImage
+          APPIMAGETOOL: ${{ runner.temp }}/appimage-tools/appimagetool-x86_64.AppImage
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: bash packaging/linux/build-appimage.sh
+
+      - name: Show AppImage
+        run: |
+          ls -lh release/linux/ups-monitor-x86_64.AppImage
+          file release/linux/ups-monitor-x86_64.AppImage
+
+      - name: Smoke test AppImage
+        run: |
+          chmod +x release/linux/ups-monitor-x86_64.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 timeout 30s \
+            release/linux/ups-monitor-x86_64.AppImage --help
+
+      - name: Upload Linux release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: ups-monitor-linux-x86_64
+          path: |
+            release/linux/ups-monitor-x86_64.AppImage
+            release/linux/ups-monitor-x86_64.AppImage.sha256
+            release/linux/README.md
+            release/linux/ups-monitor.conf.example
+            release/linux/99-ups-monitor.rules
+            release/linux/LICENSE
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download Linux release files
+        uses: actions/download-artifact@v4
+        with:
+          name: ups-monitor-linux-x86_64
+          path: release/linux
+
+      - name: Create or update release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/linux/ups-monitor-x86_64.AppImage
+            release/linux/ups-monitor-x86_64.AppImage.sha256
+            release/linux/README.md
+            release/linux/ups-monitor.conf.example
+            release/linux/99-ups-monitor.rules
+            release/linux/LICENSE
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

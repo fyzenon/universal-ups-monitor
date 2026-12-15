@@ -245,6 +245,8 @@ fn config_defaults() {
     assert_eq!(c.shutdown_threshold_percent, None);
     assert!(c.dry_run);
     assert!(!c.enable_shutdown);
+    assert!(!c.start_with_os);
+    assert!(!c.start_minimized);
 }
 
 #[test]
@@ -256,6 +258,8 @@ shutdown_delay_seconds = 30
 shutdown_warning_seconds = 15
 dry_run = false
 enable_shutdown = true
+start_with_os = true
+start_minimized = true
 latch_reset_seconds = 90
 log_path = a.log
 status_path = a.txt
@@ -268,9 +272,17 @@ status_path = a.txt
     assert_eq!(c.shutdown_warning_seconds, 15);
     assert!(!c.dry_run);
     assert!(c.enable_shutdown);
+    assert!(c.start_with_os);
+    assert!(c.start_minimized);
     assert_eq!(c.latch_reset_seconds, 90);
     assert_eq!(c.log_path.to_str(), Some("a.log"));
     assert_eq!(c.status_path.to_str(), Some("a.txt"));
+}
+
+#[test]
+fn config_accepts_legacy_start_with_windows() {
+    let c = Config::from_str("start_with_windows = true\n").unwrap();
+    assert!(c.start_with_os);
 }
 
 #[test]

@@ -145,8 +145,8 @@ fn cancel_if_pending(state: &mut State, reason: &str) -> Decision {
 
 /// Channel endpoints used in GUI mode.
 pub struct GuiLink {
-    pub snapshots: std::sync::mpsc::Sender<crate::gui::Snapshot>,
-    pub commands: std::sync::mpsc::Receiver<crate::gui::Command>,
+    pub snapshots: std::sync::mpsc::Sender<crate::ui::Snapshot>,
+    pub commands: std::sync::mpsc::Receiver<crate::ui::Command>,
     pub shutting_down: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -188,7 +188,7 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
             }
             while let Ok(command) = link.commands.try_recv() {
                 match command {
-                    crate::gui::Command::SaveConfig(new_config) => {
+                    crate::ui::Command::SaveConfig(new_config) => {
                         logger.log(
                             "INFO",
                             &format!(
@@ -202,7 +202,7 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
                         );
                         config = new_config;
                     }
-                    crate::gui::Command::ShutdownNow => {
+                    crate::ui::Command::ShutdownNow => {
                         logger.log("WARN", "manual shutdown requested from the GUI");
                         let result = crate::shutdown::initiate(
                             "manual request from the UPS Monitor window",
@@ -217,13 +217,13 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
                             Err(e) => logger.log("ERROR", &format!("shutdown failed: {e}")),
                         }
                         if result.is_ok() {
-                            crate::gui::post_shutdown_done();
+                            crate::ui::post_shutdown_done();
                         } else {
                             link.shutting_down
                                 .store(false, std::sync::atomic::Ordering::SeqCst);
                         }
                     }
-                    crate::gui::Command::CancelShutdown => {
+                    crate::ui::Command::CancelShutdown => {
                         logger.log("WARN", "cancel shutdown requested from the GUI");
                         match crate::shutdown::abort() {
                             Ok(()) => {
@@ -242,7 +242,7 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
                             }
                         }
                     }
-                    crate::gui::Command::Exit => {
+                    crate::ui::Command::Exit => {
                         logger.log("INFO", "exit requested from the GUI");
                         return Ok(());
                     }
@@ -391,8 +391,8 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
                 && config.enable_shutdown
                 && !config.dry_run;
             let connected = read_state == "OK";
-            let tray = crate::gui::tray_state(connected, auto_shutdown);
-            let _ = link.snapshots.send(crate::gui::Snapshot {
+            let tray = crate::ui::tray_state(connected, auto_shutdown);
+            let _ = link.snapshots.send(crate::ui::Snapshot {
                 reading: reading.clone(),
                 read_state: read_state.clone(),
                 latch: state.latch,

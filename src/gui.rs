@@ -24,15 +24,17 @@ use windows_sys::Win32::Graphics::Gdi::{
     GetStockObject, InvalidateRect, LineTo, MoveToEx, PatBlt, ReleaseDC, RoundRect, SelectObject,
     SetBkColor, SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
     COLOR_WINDOW, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
-    FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HGDIOBJ, HFONT, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, PS_SOLID, TRANSPARENT, WHITE_BRUSH, WHITENESS,
+    DT_WORDBREAK, FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HGDIOBJ, HFONT,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT, WHITE_BRUSH, WHITENESS,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::SS_LEFT;
 use windows_sys::Win32::UI::Controls::{
     BST_CHECKED, BST_UNCHECKED, DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, SetFocus, VK_ESCAPE, VK_RETURN,
+};
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW,
@@ -40,19 +42,32 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetDlgCtrlID,
-    GetDlgItem, GetMessageW, GetWindowLongPtrW, GetWindowTextW, KillTimer, LoadCursorW,
-    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TrackPopupMenu, TranslateMessage,
-    BS_AUTOCHECKBOX, BS_OWNERDRAW, CREATESTRUCTW, ES_AUTOHSCROLL, GWLP_USERDATA, ICONINFO,
-    ICON_BIG, ICON_SMALL, IDC_ARROW, IDOK, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL,
-    MF_STRING, MSG, SW_HIDE, SW_SHOW, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM,
-    WM_LBUTTONUP, WM_NCCREATE,     WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SETICON, WM_TIMER, WNDCLASSW, WS_BORDER,
-    WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
+    GetDlgItem, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    IsDialogMessageW, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, MessageBoxW,
+    PostMessageW, PostQuitMessage, RegisterClassW,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+    TrackPopupMenu, TranslateMessage, BS_AUTOCHECKBOX, BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL,
+    CB_SETCURSEL, CBS_DROPDOWNLIST, CREATESTRUCTW, ES_AUTOHSCROLL, GWLP_USERDATA, ICONINFO,
+    ICON_BIG, ICON_SMALL, IDC_ARROW, IDCANCEL, IDOK, MB_ICONERROR, MB_OK, MF_STRING, MSG, SW_HIDE,
+    SW_SHOW, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN,
+    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_GETICON, WM_KEYDOWN,
+    WM_LBUTTONUP, WM_NCCREATE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SETICON, WM_TIMER,
+    WNDCLASSW,
+    WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME, WS_MINIMIZEBOX,
+    SM_CXSCREEN, SM_CYSCREEN, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
 use crate::config::Config;
-use crate::model::Reading;
+use crate::ui::{Command, Snapshot, TrayState};
+
+fn tray_color(state: TrayState) -> u32 {
+    match state {
+        TrayState::NotConnected => 0x0000_00E0, // red (COLORREF is 0x00BBGGRR)
+        TrayState::AutoOff => 0x0000_D8E8,      // yellow
+        TrayState::Good => 0x0020_B020,         // green
+    }
+}
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHUTDOWN_DONE: u32 = WM_APP + 3;
@@ -76,73 +91,97 @@ const ID_AUTO: usize = 110;
 const ID_THRESHOLD: usize = 111;
 const ID_DELAY: usize = 112;
 const ID_WARNING: usize = 113;
-const ID_DRY_RUN: usize = 114;
-const ID_ENABLE: usize = 115;
 const ID_SAVE: usize = 116;
-const ID_LATCH: usize = 117;
 const ID_READ_STATE: usize = 118;
 const ID_SECTION: usize = 119;
 const ID_PENDING: usize = 120;
+const ID_MODE: usize = 121;
+const ID_START_WITH_WINDOWS: usize = 122;
+const ID_START_MINIMIZED: usize = 123;
 const ID_SHUTDOWN_NOW: usize = 2000;
 const ID_CANCEL_SHUTDOWN: usize = 2001;
 
 const CLASS_MAIN: &str = "UpsMonitorMain";
+const CLASS_DIALOG: &str = "UpsMonitorDialog";
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrayState {
-    NotConnected,
-    AutoOff,
-    Good,
+enum DialogResult {
+    Ok,
+    Cancel,
 }
 
-impl TrayState {
-    pub fn color(self) -> u32 {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DialogKind {
+    Info,
+    Warning,
+    Error,
+    Confirm,
+    Danger,
+}
+
+impl DialogKind {
+    fn is_confirm(self) -> bool {
+        matches!(self, Self::Confirm | Self::Danger)
+    }
+
+    fn colors(self) -> (u32, u32) {
         match self {
-            Self::NotConnected => 0x0000_00E0, // red (COLORREF is 0x00BBGGRR)
-            Self::AutoOff => 0x0000_D8E8,      // yellow
-            Self::Good => 0x0020_B020,         // green
+            Self::Info | Self::Confirm => (0x00EB_6325, 0x00D8_4E1D),
+            Self::Warning => (0x0000_8CEB, 0x0000_70C0),
+            Self::Error | Self::Danger => (0x0026_26DC, 0x001C_1CB9),
         }
     }
 
-    pub fn label(self) -> &'static str {
+    fn title_color(self) -> u32 {
         match self {
-            Self::NotConnected => "UPS not connected",
-            Self::AutoOff => "Auto-shutdown off",
-            Self::Good => "Everything good",
+            Self::Info | Self::Confirm => 0x0060_3A1D,
+            Self::Warning => 0x0000_8CEB,
+            Self::Error | Self::Danger => 0x0000_00C0,
         }
     }
 }
 
-/// Pick the tray color from the two facts that matter.
-pub fn tray_state(connected: bool, auto_shutdown: bool) -> TrayState {
-    if !connected {
-        TrayState::NotConnected
-    } else if auto_shutdown {
-        TrayState::Good
-    } else {
-        TrayState::AutoOff
+struct DialogState {
+    kind: DialogKind,
+    title: String,
+    text: String,
+    primary: String,
+    result: DialogResult,
+    title_font: HFONT,
+    text_font: HFONT,
+    button_font: HFONT,
+}
+
+impl DialogState {
+    fn new(kind: DialogKind, title: &str, text: &str, primary: &str) -> Self {
+        Self {
+            kind,
+            title: title.to_string(),
+            text: text.to_string(),
+            primary: primary.to_string(),
+            result: if kind.is_confirm() {
+                DialogResult::Cancel
+            } else {
+                DialogResult::Ok
+            },
+            title_font: make_font(-20, FW_SEMIBOLD),
+            text_font: make_font(-15, FW_NORMAL),
+            button_font: make_font(-15, FW_SEMIBOLD),
+        }
     }
 }
 
-/// What the monitor sends to the GUI.
-#[derive(Debug, Clone)]
-pub struct Snapshot {
-    pub reading: Reading,
-    pub read_state: String,
-    pub latch: bool,
-    pub auto_shutdown: bool,
-    pub tray: TrayState,
-    pub shutdown_pending: bool,
-    pub notice: Option<String>,
-}
-
-/// What the GUI sends to the monitor.
-#[derive(Debug, Clone)]
-pub enum Command {
-    SaveConfig(Config),
-    ShutdownNow,
-    CancelShutdown,
-    Exit,
+impl Drop for DialogState {
+    fn drop(&mut self) {
+        unsafe {
+            for font in [self.title_font, self.text_font, self.button_font] {
+                if !font.is_null() {
+                    DeleteObject(font as HGDIOBJ);
+                }
+            }
+        }
+    }
 }
 
 struct Fonts {
@@ -220,6 +259,9 @@ struct App {
     tray_tip: String,
     fonts: Fonts,
     shutting_down: Arc<AtomicBool>,
+    dialog_open: bool,
+    exit_requested: bool,
+    pending_notice: Option<String>,
 }
 
 impl App {
@@ -309,6 +351,19 @@ impl App {
         let r = &s.reading;
         set_text(self.hwnd, ID_STATUS, &r.summary().to_string());
         set_text(self.hwnd, ID_READ_STATE, &s.read_state);
+        let read_state = unsafe { GetDlgItem(self.hwnd, ID_READ_STATE as i32) };
+        if !read_state.is_null() {
+            unsafe {
+                ShowWindow(
+                    read_state,
+                    if s.read_state == "OK" {
+                        SW_HIDE
+                    } else {
+                        SW_SHOW
+                    },
+                );
+            }
+        }
         set_text(self.hwnd, ID_DEVICE, &format!("Device: {}", r.device.label()));
         set_text(self.hwnd, ID_AC, &bool_value(&r.ac_present));
         set_text(self.hwnd, ID_ON_BATTERY, &bool_value(&r.on_battery));
@@ -355,14 +410,6 @@ impl App {
         let updated = crate::logging::now_string(false);
         let time = updated.split(' ').nth(1).unwrap_or(&updated);
         set_text(self.hwnd, ID_UPDATED, time);
-        set_text(
-            self.hwnd,
-            ID_LATCH,
-            &format!(
-                "Shutdown latch: {}",
-                if s.latch { "engaged" } else { "not engaged" }
-            ),
-        );
         self.update_pending_controls();
         unsafe {
             InvalidateRect(self.hwnd, std::ptr::null(), 0);
@@ -412,8 +459,14 @@ impl App {
             &c.shutdown_warning_seconds.to_string(),
         );
         set_check(self.hwnd, ID_AUTO, c.shutdown_threshold_percent.is_some());
-        set_check(self.hwnd, ID_DRY_RUN, c.dry_run);
-        set_check(self.hwnd, ID_ENABLE, c.enable_shutdown);
+        set_combo(
+            self.hwnd,
+            ID_MODE,
+            if c.enable_shutdown && !c.dry_run { 1 } else { 0 },
+        );
+        set_check(self.hwnd, ID_START_WITH_WINDOWS, c.start_with_os);
+        set_check(self.hwnd, ID_START_MINIMIZED, c.start_minimized);
+        self.update_auto_controls();
     }
 
     fn read_form(&self) -> Result<Config, String> {
@@ -442,44 +495,67 @@ impl App {
             parse_seconds(&get_text(self.hwnd, ID_DELAY), "Delay", 86_400)?;
         c.shutdown_warning_seconds =
             parse_seconds(&get_text(self.hwnd, ID_WARNING), "Warning period", 3_600)?;
-        c.dry_run = get_check(self.hwnd, ID_DRY_RUN);
-        c.enable_shutdown = get_check(self.hwnd, ID_ENABLE);
+        let real = get_combo(self.hwnd, ID_MODE) == 1;
+        c.dry_run = !real;
+        c.enable_shutdown = real;
+        c.start_with_os = get_check(self.hwnd, ID_START_WITH_WINDOWS);
+        c.start_minimized = get_check(self.hwnd, ID_START_MINIMIZED);
         c.validate()?;
         Ok(c)
+    }
+
+    fn update_auto_controls(&self) {
+        let enabled = get_check(self.hwnd, ID_AUTO);
+        unsafe {
+            for id in [ID_THRESHOLD, ID_DELAY, ID_WARNING, ID_MODE] {
+                let child = GetDlgItem(self.hwnd, id as i32);
+                if !child.is_null() {
+                    EnableWindow(child, if enabled { 1 } else { 0 });
+                }
+            }
+        }
     }
 
     fn save(&mut self) {
         let c = match self.read_form() {
             Ok(c) => c,
             Err(e) => {
-                message(self.hwnd, &e, "Settings not saved", MB_OK | MB_ICONERROR);
+                self.alert("Settings not saved", &e, DialogKind::Error);
                 return;
             }
         };
         if c.shutdown_threshold_percent.is_some() && c.enable_shutdown && !c.dry_run {
-            let answer = message(
-                self.hwnd,
-                "Real shutdown will be enabled. Windows will shut down when the battery is low.\n\nContinue?",
+            if !self.confirm(
                 "Enable real shutdown?",
-                MB_OKCANCEL | MB_ICONWARNING,
-            );
-            if answer != IDOK {
+                "Windows will shut down when the battery reaches the threshold.\n\nContinue?",
+                "Continue",
+                DialogKind::Confirm,
+            ) {
                 return;
             }
         }
-        if let Err(e) = save_config(&self.config_path, &c) {
-            message(
-                self.hwnd,
-                &format!("Cannot write {}: {e}", self.config_path.display()),
+        if let Err(e) = Config::save(&self.config_path, &c) {
+            self.alert(
                 "Settings not saved",
-                MB_OK | MB_ICONERROR,
+                &format!("Cannot write {}: {e}", self.config_path.display()),
+                DialogKind::Error,
             );
             return;
         }
+        let startup_error =
+            crate::startup::set_enabled(c.start_with_os, &self.config_path).err();
         self.config = c.clone();
         let _ = self.tx.send(Command::SaveConfig(c));
         self.load_form();
-        message(self.hwnd, "Settings saved.", "UPS Monitor", MB_OK);
+        if let Some(e) = startup_error {
+            self.alert("Startup setting not changed", &e, DialogKind::Error);
+        } else {
+            self.alert(
+                "Settings saved",
+                "Your settings were saved.",
+                DialogKind::Info,
+            );
+        }
     }
 
     fn request_shutdown(&mut self) {
@@ -489,24 +565,52 @@ impl App {
             .map(|s| s.shutdown_pending)
             .unwrap_or(false);
         if pending || self.shutting_down.load(Ordering::SeqCst) {
-            message(
-                self.hwnd,
+            self.alert(
+                "Shutdown pending",
                 "A shutdown is already pending.",
-                "UPS Monitor",
-                MB_OK | MB_ICONWARNING,
+                DialogKind::Warning,
             );
             return;
         }
-        let answer = message(
-            self.hwnd,
+        if self.confirm(
             "Shut down Windows now?",
-            "UPS Monitor",
-            MB_OKCANCEL | MB_ICONWARNING,
-        );
-        if answer == IDOK {
+            "Windows will shut down after the warning period.\n\nContinue?",
+            "Shut down",
+            DialogKind::Danger,
+        ) {
             self.shutting_down.store(true, Ordering::SeqCst);
             let _ = self.tx.send(Command::ShutdownNow);
         }
+    }
+
+    fn show_dialog(
+        &mut self,
+        title: &str,
+        text: &str,
+        kind: DialogKind,
+        primary: &str,
+    ) -> DialogResult {
+        if self.dialog_open {
+            return DialogResult::Cancel;
+        }
+        self.dialog_open = true;
+        let result = gui_dialog(self.hwnd, title, text, kind, primary);
+        self.dialog_open = false;
+        if self.exit_requested {
+            self.exit_requested = false;
+            unsafe {
+                PostMessageW(self.hwnd, WM_COMMAND, ID_EXIT as WPARAM, 0);
+            }
+        }
+        result
+    }
+
+    fn alert(&mut self, title: &str, text: &str, kind: DialogKind) {
+        let _ = self.show_dialog(title, text, kind, "OK");
+    }
+
+    fn confirm(&mut self, title: &str, text: &str, primary: &str, kind: DialogKind) -> bool {
+        self.show_dialog(title, text, kind, primary) == DialogResult::Ok
     }
 
     fn cancel_shutdown(&mut self) {
@@ -521,6 +625,10 @@ impl App {
 
     fn exit(&mut self) {
         let _ = self.tx.send(Command::Exit);
+        if self.dialog_open {
+            self.exit_requested = true;
+            return;
+        }
         unsafe {
             DestroyWindow(self.hwnd);
         }
@@ -548,39 +656,6 @@ fn bool_value(field: &crate::model::Field<bool>) -> String {
 
 fn unavailable<T: Copy>(field: &crate::model::Field<T>) -> String {
     format!("unavailable ({})", field.reason().unwrap_or("no value"))
-}
-
-fn save_config(path: &PathBuf, c: &Config) -> std::io::Result<()> {
-    let text = format!(
-        "# ups-monitor configuration\n\
-         # Written by the GUI. Comments are not kept.\n\
-         \n\
-         poll_interval_seconds = {}\n\
-         stale_after_seconds = {}\n\
-         shutdown_threshold_percent = {}\n\
-         shutdown_delay_seconds = {}\n\
-         shutdown_warning_seconds = {}\n\
-         dry_run = {}\n\
-         enable_shutdown = {}\n\
-         latch_reset_seconds = {}\n\
-         log_path = {}\n\
-         status_path = {}\n",
-        c.poll_interval_seconds,
-        c.stale_after_seconds,
-        c.shutdown_threshold_percent
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| "off".to_string()),
-        c.shutdown_delay_seconds,
-        c.shutdown_warning_seconds,
-        c.dry_run,
-        c.enable_shutdown,
-        c.latch_reset_seconds,
-        c.log_path.display(),
-        c.status_path.display(),
-    );
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
 }
 
 /// Run the GUI. Blocks until the user exits the monitor.
@@ -636,6 +711,9 @@ pub fn run(
             tray_tip: String::new(),
             fonts: Fonts::new(),
             shutting_down,
+            dialog_open: false,
+            exit_requested: false,
+            pending_notice: None,
         });
 
         let title = wide("UPS Monitor");
@@ -646,8 +724,8 @@ pub fn run(
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
             100,
             100,
-            640,
-            700,
+            600,
+            660,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinstance,
@@ -676,8 +754,10 @@ pub fn run(
             ));
         }
         SetTimer(hwnd, TIMER_ID, 1000, None);
-        ShowWindow(hwnd, SW_SHOW);
-        UpdateWindow(hwnd);
+        if !app.config.start_minimized {
+            ShowWindow(hwnd, SW_SHOW);
+            UpdateWindow(hwnd);
+        }
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -696,6 +776,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
     let button = WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32;
     let hidden_button = WS_CHILD | BS_OWNERDRAW as u32;
     let hidden_label = WS_CHILD | SS_LEFT;
+    let combo =
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | (CBS_DROPDOWNLIST as u32) | WS_VSCROLL;
 
     add_control(
         hwnd,
@@ -706,8 +788,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "Waiting for the first reading...",
         label,
         48,
-        78,
-        560,
+        64,
+        480,
         26,
     );
     add_control(
@@ -719,9 +801,9 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "",
         label,
         48,
-        104,
-        560,
-        20,
+        92,
+        480,
+        18,
     );
 
     add_control(
@@ -733,7 +815,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "AC present",
         label,
         24,
-        148,
+        132,
         120,
         20,
     );
@@ -745,8 +827,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "STATIC",
         "-",
         label,
-        150,
-        146,
+        140,
+        130,
         160,
         24,
     );
@@ -758,8 +840,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "STATIC",
         "On battery",
         label,
-        330,
-        148,
+        310,
+        132,
         120,
         20,
     );
@@ -771,8 +853,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "STATIC",
         "-",
         label,
-        456,
-        146,
+        426,
+        130,
         150,
         24,
     );
@@ -783,10 +865,10 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         fonts.label,
         0,
         "STATIC",
-        "Battery charge",
+        "Charge",
         label,
         24,
-        176,
+        162,
         120,
         20,
     );
@@ -798,8 +880,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "STATIC",
         "-",
         label,
-        150,
-        174,
+        140,
+        160,
         160,
         24,
     );
@@ -811,8 +893,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "STATIC",
         "Runtime",
         label,
-        330,
-        176,
+        310,
+        162,
         120,
         20,
     );
@@ -824,8 +906,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "STATIC",
         "-",
         label,
-        456,
-        174,
+        426,
+        160,
         150,
         24,
     );
@@ -836,10 +918,10 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         fonts.label,
         0,
         "STATIC",
-        "Input voltage",
+        "Input",
         label,
         24,
-        204,
+        192,
         120,
         20,
     );
@@ -851,8 +933,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "STATIC",
         "-",
         label,
-        150,
-        202,
+        140,
+        190,
         160,
         24,
     );
@@ -862,10 +944,10 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         fonts.label,
         0,
         "STATIC",
-        "Output voltage",
+        "Output",
         label,
-        330,
-        204,
+        310,
+        192,
         120,
         20,
     );
@@ -877,8 +959,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "STATIC",
         "-",
         label,
-        456,
-        202,
+        426,
+        190,
         150,
         24,
     );
@@ -892,7 +974,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "Load",
         label,
         24,
-        232,
+        222,
         120,
         20,
     );
@@ -904,8 +986,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "STATIC",
         "-",
         label,
-        150,
-        230,
+        140,
+        220,
         160,
         24,
     );
@@ -917,8 +999,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "STATIC",
         "Updated",
         label,
-        330,
-        232,
+        310,
+        222,
         120,
         20,
     );
@@ -930,8 +1012,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "STATIC",
         "-",
         label,
-        456,
-        230,
+        426,
+        220,
         150,
         24,
     );
@@ -945,21 +1027,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "Device: -",
         label,
         24,
-        264,
-        560,
-        20,
-    );
-    add_control(
-        hwnd,
-        hinstance,
-        fonts.label,
-        ID_LATCH,
-        "STATIC",
-        "Shutdown latch: not engaged",
-        label,
-        24,
-        286,
-        560,
+        254,
+        552,
         20,
     );
 
@@ -972,9 +1041,9 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "Automatic shutdown",
         label,
         24,
-        328,
+        292,
         300,
-        24,
+        22,
     );
     add_control(
         hwnd,
@@ -985,7 +1054,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "Enable automatic shutdown",
         check,
         24,
-        356,
+        320,
         300,
         22,
     );
@@ -998,8 +1067,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "Shut down at or below (%)",
         label,
         24,
-        388,
-        220,
+        350,
+        200,
         20,
     );
     add_control(
@@ -1010,9 +1079,9 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "EDIT",
         "off",
         edit,
-        250,
-        384,
-        80,
+        230,
+        346,
+        70,
         26,
     );
     add_control(
@@ -1024,8 +1093,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "Delay (seconds)",
         label,
         24,
-        420,
-        220,
+        380,
+        200,
         20,
     );
     add_control(
@@ -1036,9 +1105,9 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "EDIT",
         "0",
         edit,
-        250,
-        416,
-        80,
+        230,
+        376,
+        70,
         26,
     );
     add_control(
@@ -1050,8 +1119,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "Warning (seconds)",
         label,
         24,
-        452,
-        220,
+        410,
+        200,
         20,
     );
     add_control(
@@ -1062,35 +1131,76 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "EDIT",
         "30",
         edit,
-        250,
-        448,
-        80,
+        230,
+        406,
+        70,
         26,
     );
     add_control(
         hwnd,
         hinstance,
         fonts.label,
-        ID_DRY_RUN,
+        0,
+        "STATIC",
+        "When threshold is reached",
+        label,
+        24,
+        440,
+        200,
+        20,
+    );
+    add_control(
+        hwnd,
+        hinstance,
+        fonts.label,
+        ID_MODE,
+        "COMBOBOX",
+        "",
+        combo,
+        230,
+        436,
+        220,
+        200,
+    );
+    let mode = GetDlgItem(hwnd, ID_MODE as i32);
+    if !mode.is_null() {
+        SendMessageW(
+            mode,
+            CB_ADDSTRING,
+            0,
+            wide("Log only (no shutdown)").as_ptr() as LPARAM,
+        );
+        SendMessageW(
+            mode,
+            CB_ADDSTRING,
+            0,
+            wide("Real shutdown").as_ptr() as LPARAM,
+        );
+    }
+    add_control(
+        hwnd,
+        hinstance,
+        fonts.label,
+        ID_START_WITH_WINDOWS,
         "BUTTON",
-        "Dry run (log only, do not shut down)",
+        "Start with Windows",
         check,
         24,
-        486,
-        400,
+        474,
+        190,
         22,
     );
     add_control(
         hwnd,
         hinstance,
         fonts.label,
-        ID_ENABLE,
+        ID_START_MINIMIZED,
         "BUTTON",
-        "Enable real shutdown",
+        "Start minimized to tray",
         check,
-        24,
-        512,
-        400,
+        230,
+        474,
+        220,
         22,
     );
 
@@ -1103,7 +1213,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "Save settings",
         button,
         24,
-        560,
+        520,
         150,
         34,
     );
@@ -1116,7 +1226,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "Shut down now",
         button,
         186,
-        560,
+        520,
         150,
         34,
     );
@@ -1129,7 +1239,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "Cancel shutdown",
         hidden_button,
         348,
-        560,
+        520,
         170,
         34,
     );
@@ -1142,8 +1252,8 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "Shutdown pending. Click Cancel shutdown to stop it.",
         hidden_label,
         24,
-        604,
-        560,
+        562,
+        552,
         20,
     );
     add_control(
@@ -1152,11 +1262,11 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         fonts.subtitle,
         0,
         "STATIC",
-        "Closing this window hides it to the taskbar.",
+        "Close hides this window. The tray icon stays.",
         label,
         24,
-        632,
-        560,
+        590,
+        552,
         20,
     );
 }
@@ -1244,9 +1354,9 @@ unsafe extern "system" fn main_proc(
             let old = SelectObject(hdc, app.fonts.title as HGDIOBJ);
             let mut r = RECT {
                 left: 24,
-                top: 14,
-                right: 600,
-                bottom: 46,
+                top: 10,
+                right: rect.right - 24,
+                bottom: 40,
             };
             DrawTextW(
                 hdc,
@@ -1261,25 +1371,30 @@ unsafe extern "system" fn main_proc(
             let old = SelectObject(hdc, app.fonts.subtitle as HGDIOBJ);
             let mut r = RECT {
                 left: 24,
-                top: 46,
-                right: 600,
-                bottom: 66,
+                top: 40,
+                right: rect.right - 24,
+                bottom: 58,
             };
+            let subtitle = app
+                .snapshot
+                .as_ref()
+                .map(|s| s.reading.device.product.as_str())
+                .unwrap_or("USB HID UPS");
             DrawTextW(
                 hdc,
-                wide("CyberPower SX650U").as_ptr(),
+                wide(subtitle).as_ptr(),
                 -1,
                 &mut r,
                 DT_LEFT | DT_SINGLELINE,
             );
             SelectObject(hdc, old);
 
-            let color = app.tray_state.map(|s| s.color()).unwrap_or(0x0000_00C0);
+            let color = app.tray_state.map(tray_color).unwrap_or(0x0000_00C0);
             let brush = CreateSolidBrush(color);
             let pen = CreatePen(PS_SOLID as i32, 1, color);
             let old_brush = SelectObject(hdc, brush as HGDIOBJ);
             let old_pen = SelectObject(hdc, pen as HGDIOBJ);
-            Ellipse(hdc, 24, 86, 36, 98);
+            Ellipse(hdc, 24, 72, 36, 84);
             SelectObject(hdc, old_brush);
             SelectObject(hdc, old_pen);
             DeleteObject(brush as HGDIOBJ);
@@ -1287,9 +1402,9 @@ unsafe extern "system" fn main_proc(
 
             let pen = CreatePen(PS_SOLID as i32, 1, 0x00E0_E0E0);
             let old_pen = SelectObject(hdc, pen as HGDIOBJ);
-            for y in [132, 314, 544] {
+            for y in [118, 280, 506] {
                 MoveToEx(hdc, 24, y, std::ptr::null_mut());
-                LineTo(hdc, 600, y);
+                LineTo(hdc, rect.right - 24, y);
             }
             SelectObject(hdc, old_pen);
             DeleteObject(pen as HGDIOBJ);
@@ -1312,6 +1427,7 @@ unsafe extern "system" fn main_proc(
                 || id == ID_LOAD as i32
                 || id == ID_UPDATED as i32
                 || id == ID_SECTION as i32
+                || id == ID_MODE as i32
             {
                 0x0020_2020
             } else {
@@ -1342,47 +1458,7 @@ unsafe extern "system" fn main_proc(
                 ID_CANCEL_SHUTDOWN => (0x00EB_E7E5, 0x00DB_D5D1, 0x0027_1811, "Cancel shutdown"),
                 _ => return 0,
             };
-            let disabled = dis.itemState & ODS_DISABLED != 0;
-            let selected = dis.itemState & ODS_SELECTED != 0;
-            let bg = if disabled {
-                0x00F6_F4F3
-            } else if selected {
-                pressed
-            } else {
-                normal
-            };
-            let fg = if disabled { 0x00AF_A39C } else { text_color };
-            let brush = CreateSolidBrush(bg);
-            let pen = CreatePen(PS_SOLID as i32, 1, bg);
-            let old_brush = SelectObject(dis.hDC, brush as HGDIOBJ);
-            let old_pen = SelectObject(dis.hDC, pen as HGDIOBJ);
-            RoundRect(
-                dis.hDC,
-                dis.rcItem.left,
-                dis.rcItem.top,
-                dis.rcItem.right,
-                dis.rcItem.bottom,
-                10,
-                10,
-            );
-            SelectObject(dis.hDC, old_brush);
-            SelectObject(dis.hDC, old_pen);
-            DeleteObject(brush as HGDIOBJ);
-            DeleteObject(pen as HGDIOBJ);
-
-            SetBkMode(dis.hDC, TRANSPARENT as i32);
-            SetTextColor(dis.hDC, fg);
-            let old_font = SelectObject(dis.hDC, app.fonts.button as HGDIOBJ);
-            let mut r = dis.rcItem;
-            DrawTextW(
-                dis.hDC,
-                wide(label).as_ptr(),
-                -1,
-                &mut r,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-            );
-            SelectObject(dis.hDC, old_font);
-            1
+            draw_button(dis, app.fonts.button, normal, pressed, text_color, label)
         }
         WM_TIMER => {
             if wparam == TIMER_ID {
@@ -1410,20 +1486,28 @@ unsafe extern "system" fn main_proc(
                     }
                 }
                 if let Some(n) = notice {
-                    app.shutting_down.store(false, Ordering::SeqCst);
-                    message(app.hwnd, &n, "UPS Monitor", MB_OK | MB_ICONWARNING);
+                    app.pending_notice = Some(n);
+                }
+                if !app.dialog_open {
+                    if let Some(n) = app.pending_notice.take() {
+                        app.shutting_down.store(false, Ordering::SeqCst);
+                        app.alert("UPS Monitor", &n, DialogKind::Warning);
+                    }
                 }
             }
             0
         }
         WM_SHUTDOWN_DONE => {
             app.shutting_down.store(false, Ordering::SeqCst);
-            message(
-                hwnd,
-                "The shutdown request was sent. Windows will shut down after the warning period.\n\nTo cancel it, click Cancel shutdown.",
-                "UPS Monitor",
-                MB_OK | MB_ICONWARNING,
+            app.pending_notice = Some(
+                "The shutdown request was sent. Windows will shut down after the warning period.\n\nTo cancel it, click Cancel shutdown."
+                    .to_string(),
             );
+            if !app.dialog_open {
+                if let Some(n) = app.pending_notice.take() {
+                    app.alert("UPS Monitor", &n, DialogKind::Warning);
+                }
+            }
             0
         }
         WM_TRAY => {
@@ -1441,6 +1525,7 @@ unsafe extern "system" fn main_proc(
                 ID_OPEN => app.show_window(),
                 ID_EXIT => app.exit(),
                 ID_SAVE => app.save(),
+                ID_AUTO => app.update_auto_controls(),
                 ID_SHUTDOWN_NOW => app.request_shutdown(),
                 ID_CANCEL_SHUTDOWN => app.cancel_shutdown(),
                 _ => {}
@@ -1449,6 +1534,329 @@ unsafe extern "system" fn main_proc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+unsafe fn draw_button(
+    dis: &DRAWITEMSTRUCT,
+    font: HFONT,
+    normal: u32,
+    pressed: u32,
+    text_color: u32,
+    label: &str,
+) -> LRESULT {
+    let disabled = dis.itemState & ODS_DISABLED != 0;
+    let selected = dis.itemState & ODS_SELECTED != 0;
+    let bg = if disabled {
+        0x00F6_F4F3
+    } else if selected {
+        pressed
+    } else {
+        normal
+    };
+    let fg = if disabled { 0x00AF_A39C } else { text_color };
+    let brush = CreateSolidBrush(bg);
+    let pen = CreatePen(PS_SOLID as i32, 1, bg);
+    let old_brush = SelectObject(dis.hDC, brush as HGDIOBJ);
+    let old_pen = SelectObject(dis.hDC, pen as HGDIOBJ);
+    RoundRect(
+        dis.hDC,
+        dis.rcItem.left,
+        dis.rcItem.top,
+        dis.rcItem.right,
+        dis.rcItem.bottom,
+        10,
+        10,
+    );
+    SelectObject(dis.hDC, old_brush);
+    SelectObject(dis.hDC, old_pen);
+    DeleteObject(brush as HGDIOBJ);
+    DeleteObject(pen as HGDIOBJ);
+
+    SetBkMode(dis.hDC, TRANSPARENT as i32);
+    SetTextColor(dis.hDC, fg);
+    let old_font = SelectObject(dis.hDC, font as HGDIOBJ);
+    let mut r = dis.rcItem;
+    DrawTextW(
+        dis.hDC,
+        wide(label).as_ptr(),
+        -1,
+        &mut r,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
+    SelectObject(dis.hDC, old_font);
+    1
+}
+
+fn gui_dialog(
+    parent: HWND,
+    title: &str,
+    text: &str,
+    kind: DialogKind,
+    primary: &str,
+) -> DialogResult {
+    unsafe {
+        let hinstance = GetModuleHandleW(std::ptr::null());
+        let class = wide(CLASS_DIALOG);
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(dialog_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: std::ptr::null_mut(),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            hbrBackground: (COLOR_WINDOW + 1) as HBRUSH,
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class.as_ptr(),
+        };
+        let _ = RegisterClassW(&wc);
+
+        let mut state = Box::new(DialogState::new(kind, title, text, primary));
+        let width = 460;
+        let estimated_lines = text
+            .lines()
+            .map(|line| ((line.len() as i32 + 44) / 45).max(1))
+            .sum::<i32>()
+            .clamp(2, 8);
+        let height = 155 + estimated_lines * 20;
+        let (x, y) = center_on_parent(parent, width, height);
+        let hwnd = CreateWindowExW(
+            WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
+            class.as_ptr(),
+            wide("UPS Monitor").as_ptr(),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU,
+            x,
+            y,
+            width,
+            height,
+            parent,
+            std::ptr::null_mut(),
+            hinstance,
+            &mut *state as *mut DialogState as *const c_void,
+        );
+        if hwnd.is_null() {
+            return if kind.is_confirm() {
+                DialogResult::Cancel
+            } else {
+                DialogResult::Ok
+            };
+        }
+
+        create_dialog_buttons(hwnd, hinstance, &state);
+        let icon = SendMessageW(parent, WM_GETICON, ICON_SMALL as WPARAM, 0);
+        if icon != 0 {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, icon);
+        }
+        EnableWindow(parent, 0);
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+        SetFocus(hwnd);
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            if IsDialogMessageW(hwnd, &msg) == 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if IsWindow(hwnd) != 0 {
+            DestroyWindow(hwnd);
+        }
+        EnableWindow(parent, 1);
+        SetForegroundWindow(parent);
+        state.result
+    }
+}
+
+unsafe fn create_dialog_buttons(hwnd: HWND, hinstance: *mut c_void, state: &DialogState) {
+    let mut client: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut client);
+    let primary_w = 130;
+    let primary_h = 34;
+    let primary_x = client.right - 22 - primary_w;
+    let primary_y = client.bottom - 18 - primary_h;
+    let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32;
+    add_control(
+        hwnd,
+        hinstance,
+        state.button_font,
+        IDOK as usize,
+        "BUTTON",
+        &state.primary,
+        style,
+        primary_x,
+        primary_y,
+        primary_w,
+        primary_h,
+    );
+    if state.kind.is_confirm() {
+        let secondary_w = 110;
+        add_control(
+            hwnd,
+            hinstance,
+            state.button_font,
+            IDCANCEL as usize,
+            "BUTTON",
+            "Cancel",
+            style,
+            primary_x - 10 - secondary_w,
+            primary_y,
+            secondary_w,
+            primary_h,
+        );
+    }
+}
+
+unsafe extern "system" fn dialog_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE {
+        let cs = &*(lparam as *const CREATESTRUCTW);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
+    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut DialogState;
+    if state_ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let state = &mut *state_ptr;
+
+    match msg {
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rect: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rect);
+            let white = CreateSolidBrush(0x00FF_FFFF);
+            FillRect(hdc, &rect, white);
+            DeleteObject(white as HGDIOBJ);
+
+            let bar = CreateSolidBrush(state.kind.title_color());
+            let bar_rect = RECT {
+                left: 0,
+                top: 0,
+                right: 5,
+                bottom: rect.bottom,
+            };
+            FillRect(hdc, &bar_rect, bar);
+            DeleteObject(bar as HGDIOBJ);
+
+            SetBkMode(hdc, TRANSPARENT as i32);
+            SetTextColor(hdc, state.kind.title_color());
+            let old = SelectObject(hdc, state.title_font as HGDIOBJ);
+            let mut r = RECT {
+                left: 22,
+                top: 16,
+                right: rect.right - 22,
+                bottom: 48,
+            };
+            DrawTextW(
+                hdc,
+                wide(&state.title).as_ptr(),
+                -1,
+                &mut r,
+                DT_LEFT | DT_SINGLELINE,
+            );
+            SelectObject(hdc, old);
+
+            SetTextColor(hdc, 0x0030_3030);
+            let old = SelectObject(hdc, state.text_font as HGDIOBJ);
+            let mut r = RECT {
+                left: 22,
+                top: 54,
+                right: rect.right - 22,
+                bottom: rect.bottom - 64,
+            };
+            DrawTextW(
+                hdc,
+                wide(&state.text).as_ptr(),
+                -1,
+                &mut r,
+                DT_LEFT | DT_WORDBREAK,
+            );
+            SelectObject(hdc, old);
+
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_DRAWITEM => {
+            let dis = &*(lparam as *const DRAWITEMSTRUCT);
+            let (normal, pressed, text_color, label) = if dis.CtlID == IDOK as u32 {
+                let (normal, pressed) = state.kind.colors();
+                (normal, pressed, 0x00FF_FFFF, state.primary.as_str())
+            } else {
+                (0x00EB_E7E5, 0x00DB_D5D1, 0x0027_1811, "Cancel")
+            };
+            draw_button(dis, state.button_font, normal, pressed, text_color, label)
+        }
+        WM_COMMAND => {
+            let id = (wparam & 0xFFFF) as usize;
+            match id {
+                x if x == IDOK as usize => {
+                    state.result = DialogResult::Ok;
+                    DestroyWindow(hwnd);
+                }
+                x if x == IDCANCEL as usize => {
+                    state.result = DialogResult::Cancel;
+                    DestroyWindow(hwnd);
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_CLOSE => {
+            state.result = if state.kind.is_confirm() {
+                DialogResult::Cancel
+            } else {
+                DialogResult::Ok
+            };
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_KEYDOWN => {
+            let key = wparam as u16;
+            if key == VK_RETURN {
+                state.result = DialogResult::Ok;
+                DestroyWindow(hwnd);
+            } else if key == VK_ESCAPE {
+                state.result = if state.kind.is_confirm() {
+                    DialogResult::Cancel
+                } else {
+                    DialogResult::Ok
+                };
+                DestroyWindow(hwnd);
+            }
+            0
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn center_on_parent(parent: HWND, width: i32, height: i32) -> (i32, i32) {
+    let mut rect: RECT = std::mem::zeroed();
+    let visible = !parent.is_null()
+        && IsWindowVisible(parent) != 0
+        && IsIconic(parent) == 0
+        && GetWindowRect(parent, &mut rect) != 0;
+    if visible {
+        let x = rect.left + ((rect.right - rect.left) - width) / 2;
+        let y = rect.top + ((rect.bottom - rect.top) - height) / 2;
+        return (x.max(0), y.max(0));
+    }
+    let screen_w = GetSystemMetrics(SM_CXSCREEN);
+    let screen_h = GetSystemMetrics(SM_CYSCREEN);
+    (
+        ((screen_w - width) / 2).max(0),
+        ((screen_h - height) / 2).max(0),
+    )
 }
 
 fn notify_data(hwnd: HWND) -> NOTIFYICONDATAW {
@@ -1493,7 +1901,7 @@ fn make_icon(state: TrayState) -> Option<isize> {
         }
 
         let old = SelectObject(dc, color as HGDIOBJ);
-        let brush = CreateSolidBrush(state.color());
+        let brush = CreateSolidBrush(tray_color(state));
         let old_brush = SelectObject(dc, brush as HGDIOBJ);
         Ellipse(dc, 1, 1, 15, 15);
         SelectObject(dc, old_brush);
@@ -1573,14 +1981,29 @@ fn get_check(hwnd: HWND, id: usize) -> bool {
     }
 }
 
-fn message(hwnd: HWND, text: &str, title: &str, style: u32) -> i32 {
-    unsafe { MessageBoxW(hwnd, wide(text).as_ptr(), wide(title).as_ptr(), style) }
+fn set_combo(hwnd: HWND, id: usize, index: i32) {
+    unsafe {
+        let child = GetDlgItem(hwnd, id as i32);
+        if !child.is_null() {
+            SendMessageW(child, CB_SETCURSEL, index as WPARAM, 0);
+        }
+    }
+}
+
+fn get_combo(hwnd: HWND, id: usize) -> i32 {
+    unsafe {
+        let child = GetDlgItem(hwnd, id as i32);
+        if child.is_null() {
+            return 0;
+        }
+        SendMessageW(child, CB_GETCURSEL, 0, 0) as i32
+    }
 }
 
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 
-/// Show a startup or monitor error in a message box. The GUI has no console,
-/// so this is the only visible error path.
+/// Show a startup error in a message box. The GUI has no console, so this is
+/// the last-resort error path before the window exists.
 pub fn show_error(text: &str) {
     unsafe {
         MessageBoxW(
@@ -1608,13 +2031,14 @@ mod tests {
 
     #[test]
     fn tray_colors_are_red_yellow_green() {
-        assert_eq!(TrayState::NotConnected.color(), 0x0000_00E0);
-        assert_eq!(TrayState::AutoOff.color(), 0x0000_D8E8);
-        assert_eq!(TrayState::Good.color(), 0x0020_B020);
+        assert_eq!(tray_color(TrayState::NotConnected), 0x0000_00E0);
+        assert_eq!(tray_color(TrayState::AutoOff), 0x0000_D8E8);
+        assert_eq!(tray_color(TrayState::Good), 0x0020_B020);
     }
 
     #[test]
     fn tray_state_follows_connection_and_auto_shutdown() {
+        use crate::ui::tray_state;
         assert_eq!(tray_state(false, true), TrayState::NotConnected);
         assert_eq!(tray_state(true, false), TrayState::AutoOff);
         assert_eq!(tray_state(true, true), TrayState::Good);
@@ -1634,7 +2058,9 @@ mod tests {
         c.shutdown_warning_seconds = 20;
         c.dry_run = false;
         c.enable_shutdown = true;
-        save_config(&path, &c).unwrap();
+        c.start_with_os = true;
+        c.start_minimized = true;
+        Config::save(&path, &c).unwrap();
         let loaded = Config::from_file(&path).unwrap();
         assert_eq!(loaded, c);
         std::fs::remove_dir_all(&dir).unwrap();

@@ -4,8 +4,8 @@ use std::sync::mpsc::channel;
 use std::sync::Arc;
 
 use ups_monitor::config::Config;
-use ups_monitor::gui::{self, Command, Snapshot};
 use ups_monitor::monitor::{run, run_with, GuiLink, Mode};
+use ups_monitor::ui::{Command, Snapshot};
 
 static CONSOLE_AVAILABLE: AtomicBool = AtomicBool::new(true);
 
@@ -14,7 +14,10 @@ fn main() {
         if CONSOLE_AVAILABLE.load(Ordering::SeqCst) {
             eprintln!("ups-monitor: {e}");
         } else {
+            #[cfg(windows)]
             ups_monitor::gui::show_error(&e);
+            #[cfg(target_os = "linux")]
+            eprintln!("ups-monitor: {e}");
         }
         std::process::exit(1);
     }
@@ -71,6 +74,19 @@ fn real_main() -> Result<(), String> {
 
     let config_path = config_path.unwrap_or_else(|| PathBuf::from("ups-monitor.conf"));
     let mut config = Config::load_optional(&config_path)?;
+    // Relative log and status paths belong to the config file, not to the
+    // process working directory. This keeps the startup entry stable.
+    if let Some(dir) = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        if config.log_path.is_relative() {
+            config.log_path = dir.join(&config.log_path);
+        }
+        if config.status_path.is_relative() {
+            config.status_path = dir.join(&config.status_path);
+        }
+    }
     if let Some(p) = log_path {
         config.log_path = p;
     }
@@ -109,10 +125,12 @@ fn real_main() -> Result<(), String> {
     }
 
     // GUI mode: the monitor runs on a worker thread, the GUI owns the main thread.
-    // Detach from the console so no terminal window stays behind the GUI.
+    // Detach from the console so no terminal window stays behind the Windows GUI.
+    #[cfg(windows)]
     unsafe {
         windows_sys::Win32::System::Console::FreeConsole();
     }
+    #[cfg(windows)]
     CONSOLE_AVAILABLE.store(false, Ordering::SeqCst);
     let (snapshot_tx, snapshot_rx) = channel::<Snapshot>();
     let (command_tx, command_rx) = channel::<Command>();
@@ -132,7 +150,16 @@ fn real_main() -> Result<(), String> {
         run_with(worker_config, Mode::Gui, Some(link))
     });
 
-    let gui_result = gui::run(
+    #[cfg(windows)]
+    let gui_result = ups_monitor::gui::run(
+        config,
+        config_path,
+        command_tx,
+        snapshot_rx,
+        shutting_down,
+    );
+    #[cfg(target_os = "linux")]
+    let gui_result = ups_monitor::linux_gui::run(
         config,
         config_path,
         command_tx,
@@ -150,13 +177,13 @@ fn real_main() -> Result<(), String> {
 
 fn print_usage() {
     println!(
-        "ups-monitor 0.1.0 - CyberPower SX650U UPS monitor
+        "ups-monitor 0.1.0 - USB HID UPS monitor
 
 Usage:
-  ups-monitor.exe [--config PATH] [--test | --once | --monitor] [--interval SECONDS] [--log PATH] [--status PATH]
+  ups-monitor [--config PATH] [--test | --once | --monitor] [--interval SECONDS] [--log PATH] [--status PATH]
 
 Modes:
-  (default)   GUI window and taskbar icon
+  (default)   GUI window and tray icon
   --gui       same as the default
   --tray      same as the default
   --monitor   headless background monitor; writes status and log files

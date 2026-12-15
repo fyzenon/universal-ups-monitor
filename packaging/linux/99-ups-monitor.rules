@@ -1,0 +1,20 @@
+# UPS Monitor udev rule (example)
+#
+# This example is for the tested CyberPower SX650U:
+#   idVendor  = 0764
+#   idProduct = 0501
+#
+# Change idVendor and idProduct for another UPS. Find the values with:
+#   lsusb
+#   udevadm info --attribute-walk --name=/dev/hidraw0
+#
+# Install:
+#   sudo cp packaging/linux/99-ups-monitor.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger
+# Then unplug and replug the UPS.
+#
+# TAG+="uaccess" grants the active desktop user access to the hidraw node.
+# It does not make the device world-readable.
+
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0764", ATTRS{idProduct}=="0501", TAG+="uaccess"
