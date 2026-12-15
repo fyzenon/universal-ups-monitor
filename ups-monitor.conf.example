@@ -37,6 +37,11 @@ enable_shutdown = false
 start_with_os = false
 start_minimized = false
 
+# Check GitHub Releases for updates at startup and every 24 hours.
+# When an update is found, the app downloads it, applies it, and restarts.
+# Manual checks with the Check For Updates button always work.
+auto_check_updates = true
+
 # After a shutdown trigger, the latch clears only when AC returns and the
 # charge is above threshold + 5% (capped at 100%) for this many seconds.
 latch_reset_seconds = 60

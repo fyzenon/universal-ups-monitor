@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use ksni::blocking::{Handle, TrayMethods};
@@ -18,6 +18,7 @@ use ksni::{Icon, MenuItem, ToolTip, Tray};
 use crate::config::Config;
 use crate::model::{format_runtime, Field, Summary};
 use crate::ui::{Command, Snapshot, TrayState};
+use crate::update::{UpdateEvent, UpdateHandle};
 
 const MUTED: egui::Color32 = egui::Color32::from_rgb(107, 114, 128);
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(37, 99, 235);
@@ -56,8 +57,8 @@ pub fn run(
         viewport: egui::ViewportBuilder::default()
             .with_title("UPS Monitor")
             .with_app_id("ups-monitor")
-            .with_inner_size([600.0, 660.0])
-            .with_min_inner_size([520.0, 560.0])
+            .with_inner_size([600.0, 780.0])
+            .with_min_inner_size([520.0, 620.0])
             .with_visible(!initial_hidden),
         renderer: eframe::Renderer::Glow,
         centered: true,
@@ -100,6 +101,10 @@ struct LinuxApp {
     form: Form,
     shutdown_requested: bool,
     allow_close: bool,
+    updates: UpdateHandle,
+    update_busy: bool,
+    update_status: String,
+    last_update_check: Option<Instant>,
 }
 
 impl LinuxApp {
@@ -145,6 +150,10 @@ impl LinuxApp {
             form,
             shutdown_requested: false,
             allow_close: false,
+            updates: UpdateHandle::spawn(),
+            update_busy: false,
+            update_status: format!("Current version: {}", crate::update::CURRENT_VERSION),
+            last_update_check: None,
         }
     }
 
@@ -257,6 +266,7 @@ impl LinuxApp {
         self.header_ui(ui);
         self.readings_ui(ui);
         self.settings_ui(ui);
+        self.updates_ui(ui);
         self.footer_ui(ui);
     }
 
@@ -473,6 +483,128 @@ impl LinuxApp {
         ui.add_space(8.0);
     }
 
+    fn updates_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(2.0);
+        ui.separator();
+        ui.add_space(2.0);
+        ui.heading(egui::RichText::new("Updates").size(17.0));
+        let auto_response = ui.checkbox(
+            &mut self.form.auto_check_updates,
+            "Automatically Check For Updates",
+        );
+        if auto_response.changed() {
+            self.persist_auto_check();
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!self.update_busy, egui::Button::new("Check For Updates"))
+                .clicked()
+            {
+                self.request_update_check();
+            }
+        });
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(self.update_status.as_str())
+                    .size(12.0)
+                    .color(MUTED),
+            )
+            .wrap(),
+        );
+        ui.add_space(8.0);
+    }
+
+    fn persist_auto_check(&mut self) {
+        let enabled = self.form.auto_check_updates;
+        if enabled == self.config.auto_check_updates {
+            return;
+        }
+        let mut updated = self.config.clone();
+        updated.auto_check_updates = enabled;
+        if let Err(e) = Config::save(&self.config_path, &updated) {
+            self.form.auto_check_updates = self.config.auto_check_updates;
+            self.dialog = Some(Dialog::error(
+                "Update setting not saved",
+                format!("Cannot write {}: {e}", self.config_path.display()),
+            ));
+            return;
+        }
+        self.config.auto_check_updates = enabled;
+        if enabled {
+            self.last_update_check = None;
+        }
+        let _ = self.tx.send(Command::SaveConfig(updated));
+    }
+
+    fn start_update_check(&mut self) {
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        self.update_status = "Checking for updates...".to_string();
+        self.last_update_check = Some(Instant::now());
+        self.updates.check();
+    }
+
+    fn request_update_check(&mut self) {
+        if self.update_busy {
+            return;
+        }
+        if self.pending_shutdown() {
+            self.dialog = Some(Dialog::info(
+                "Updates",
+                "A shutdown is pending. Check for updates after you cancel it.",
+            ));
+            return;
+        }
+        self.start_update_check();
+    }
+
+    fn maybe_auto_update_check(&mut self) {
+        if !self.config.auto_check_updates || self.update_busy || self.pending_shutdown() {
+            return;
+        }
+        if let Some(last) = self.last_update_check {
+            if last.elapsed() < crate::update::CHECK_INTERVAL {
+                return;
+            }
+        }
+        self.start_update_check();
+    }
+
+    fn drain_update_events(&mut self, ctx: &egui::Context) {
+        let mut restart = false;
+        while let Some(event) = self.updates.try_recv() {
+            match event {
+                UpdateEvent::UpToDate => {
+                    self.update_busy = false;
+                    self.update_status = "You are up to date.".to_string();
+                }
+                UpdateEvent::UpdateAvailable(info) => {
+                    self.update_status = format!(
+                        "Version {} is available. Downloading update...",
+                        info.version
+                    );
+                }
+                UpdateEvent::Restarting(info) => {
+                    self.update_status = format!(
+                        "Update {} is ready. Restarting...",
+                        info.version
+                    );
+                    restart = true;
+                }
+                UpdateEvent::Error(message) => {
+                    self.update_busy = false;
+                    self.update_status = format!("Update failed: {message}");
+                }
+            }
+        }
+        if restart {
+            self.dialog = None;
+            self.exit(ctx);
+        }
+    }
+
     fn footer_ui(&self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.separator();
@@ -501,6 +633,7 @@ impl LinuxApp {
         config.enable_shutdown = self.form.real_shutdown;
         config.start_with_os = self.form.start_with_os;
         config.start_minimized = self.form.start_minimized;
+        config.auto_check_updates = self.form.auto_check_updates;
         config.validate()?;
         Ok(config)
     }
@@ -554,7 +687,11 @@ impl LinuxApp {
 
         let startup_error =
             crate::startup::set_enabled(config.start_with_os, &self.config_path).err();
+        let previous_auto_check = self.config.auto_check_updates;
         self.config = config.clone();
+        if config.auto_check_updates && !previous_auto_check {
+            self.last_update_check = None;
+        }
         self.form = Form::from_config(&config);
         let _ = self.tx.send(Command::SaveConfig(config));
 
@@ -649,6 +786,8 @@ impl eframe::App for LinuxApp {
         self.check_tray(ctx);
         self.drain_snapshots();
         self.drain_tray_actions(ctx);
+        self.drain_update_events(ctx);
+        self.maybe_auto_update_check();
         ctx.request_repaint_after(Duration::from_millis(250));
     }
 
@@ -681,6 +820,7 @@ struct Form {
     real_shutdown: bool,
     start_with_os: bool,
     start_minimized: bool,
+    auto_check_updates: bool,
 }
 
 impl Form {
@@ -696,6 +836,7 @@ impl Form {
             real_shutdown: config.enable_shutdown && !config.dry_run,
             start_with_os: config.start_with_os,
             start_minimized: config.start_minimized,
+            auto_check_updates: config.auto_check_updates,
         }
     }
 }

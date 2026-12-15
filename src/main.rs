@@ -113,7 +113,7 @@ fn real_main() -> Result<(), String> {
     }
 
     if mode != Mode::Gui {
-        println!("ups-monitor 0.1.1");
+        println!("ups-monitor 0.2.0");
         println!("Mode: {mode:?}");
         println!("Log: {}", config.log_path.display());
         println!("Status: {}", config.status_path.display());
@@ -189,7 +189,7 @@ fn real_main() -> Result<(), String> {
 
 fn print_usage() {
     println!(
-        "ups-monitor 0.1.1 - USB HID UPS monitor
+        "ups-monitor 0.2.0 - USB HID UPS monitor
 
 Usage:
   ups-monitor [--config PATH] [--test | --once | --monitor] [--interval SECONDS] [--log PATH] [--status PATH]

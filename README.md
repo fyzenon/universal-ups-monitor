@@ -2,8 +2,9 @@
 
 A small monitor for USB HID Power Device UPSes on Windows and Linux. It reads
 the UPS directly with documented HID APIs through Windows HID or Linux
-hidraw. It does not install a driver, change power settings, use the network,
-or send telemetry.
+hidraw. It does not install a driver, change power settings, or send telemetry.
+It uses the network only to check GitHub Releases for updates when automatic
+checks are on or when you click **Check For Updates**.
 
 **Status: read-only by default.** Automatic shutdown requires both
 `enable_shutdown = true` and `dry_run = false`. The GUI's **Shut down now**
@@ -278,6 +279,16 @@ entry. **Start minimized to tray** starts the app with only the tray icon next
 time; click the icon to open the window. On Windows it is disabled when **Start
 with Windows** is unchecked.
 
+The **Updates** section has **Automatically Check For Updates** and **Check
+For Updates**. The checkbox saves as soon as you change it. When automatic
+checks are on, the app checks at startup and every 24 hours. When a newer
+release is found, the app downloads it, applies the changes, and restarts. The manual button checks immediately. On Windows
+the update replaces the program files in the current folder, including
+`ups-monitor.exe`, so that folder must be writable. On Linux the update
+replaces the running AppImage file, so its folder must be writable. User
+config, log, and status files are not changed. A pending shutdown pauses
+update checks until you cancel it.
+
 If an automatic or manual shutdown starts, the window shows **Cancel shutdown**.
 Click it to call `AbortSystemShutdown` on Windows or `shutdown -c` on Linux.
 If AC power returns during an automatic shutdown, the monitor cancels it
@@ -338,6 +349,7 @@ The defaults are safe: threshold off, dry run on, real shutdown off. Relative
 | `enable_shutdown` | `false` | Explicit switch for real shutdown. Requires `dry_run = false`. |
 | `start_with_os` | `false` | Add a Windows Run entry or a Linux XDG autostart entry. The GUI sets this when you save. `start_with_windows` is accepted as a legacy alias. |
 | `start_minimized` | `false` | Start with only the tray icon. |
+| `auto_check_updates` | `true` | Check GitHub Releases for updates at startup and every 24 hours. A found update is downloaded, applied, and restarted. |
 | `latch_reset_seconds` | 60 | After a trigger, the latch clears only when AC returns and charge is above threshold + 5% (capped at 100%) for this long. |
 | `log_path` | `ups-monitor.log` | Appended log file. |
 | `status_path` | `ups-status.txt` | Status file, replaced each poll. |
@@ -445,10 +457,10 @@ when it is large.
 
 - Windows: `windows-sys` 0.101 (Microsoft, official Rust bindings). It provides
   the documented SetupAPI, HID, kernel32, GDI, shell, and window calls. No
-  runtime install and no GUI crate.
+  runtime install and no GUI crate. Update checks use built-in PowerShell.
 - Linux: `eframe` 0.38 (egui GUI), `ksni` 0.3 (StatusNotifierItem tray), and
-  `libc` for hidraw ioctls and local time. No network access, telemetry, or
-  auto-update.
+  `libc` for hidraw ioctls and local time. Update downloads use `curl` or
+  `wget`. No telemetry.
 - Build-time Windows: Rust toolchain and MinGW-w64 binutils (`dlltool`, `as`).
   No administrator rights.
 - Build-time Linux: Rust toolchain and the X11, Wayland, OpenGL, and EGL

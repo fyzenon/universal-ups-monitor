@@ -11,3 +11,4 @@ pub mod monitor;
 pub mod shutdown;
 pub mod startup;
 pub mod ui;
+pub mod update;

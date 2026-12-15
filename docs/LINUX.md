@@ -11,6 +11,7 @@ The Linux build has the same features as the Windows build:
 - HID UPS access through `/dev/hidraw*`.
 - Real shutdown and cancel through the system `shutdown` command.
 - XDG autostart for **Start with Linux**.
+- GitHub release update checks and in-app update restart for the AppImage.
 
 **Status:** the Linux code is implemented. The Linux test suite passes, and
 the AppImage passes `--help`, `--once`, and a GUI startup test. The backend has
@@ -27,6 +28,7 @@ this development machine. Use the checklist below before you rely on it.
 - The UPS must expose a HID Power Device top-level collection: usage page
   0x84, usage 0x04 (UPS).
 - Read access to `/dev/hidraw*`. See [HID permissions](#hid-permissions).
+- `curl` or `wget` for automatic update downloads.
 
 The app does not run as root and does not install a driver.
 
@@ -50,6 +52,12 @@ The command-line modes work the same way:
 
 When the app runs from an AppImage, the autostart entry uses the `APPIMAGE`
 path, not the temporary mount path.
+
+The **Updates** section checks GitHub Releases. Automatic checks are on by
+default and run at startup and every 24 hours. When a newer release is found,
+the app downloads the new AppImage, replaces the running AppImage after exit,
+and starts it again. The AppImage folder must be writable. A pending shutdown
+pauses update checks until you cancel it.
 
 ## HID permissions
 

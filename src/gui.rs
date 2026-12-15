@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -63,6 +64,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::config::Config;
 use crate::ui::{Command, Snapshot, TrayState};
+use crate::update::{UpdateEvent, UpdateHandle};
 
 fn tray_color(state: TrayState) -> u32 {
     match state {
@@ -103,6 +105,10 @@ const ID_MODE: usize = 121;
 const ID_START_WITH_WINDOWS: usize = 122;
 const ID_START_MINIMIZED: usize = 123;
 const ID_THRESHOLD_UNIT: usize = 124;
+const ID_UPDATE_AUTO: usize = 125;
+const ID_UPDATE_CHECK: usize = 126;
+const ID_UPDATE_STATUS: usize = 127;
+const ID_UPDATE_SECTION: usize = 128;
 const ID_SHUTDOWN_NOW: usize = 2000;
 const ID_CANCEL_SHUTDOWN: usize = 2001;
 
@@ -267,6 +273,10 @@ struct App {
     dialog_open: bool,
     exit_requested: bool,
     pending_notice: Option<String>,
+    updates: UpdateHandle,
+    update_busy: bool,
+    update_status: String,
+    last_update_check: Option<Instant>,
 }
 
 impl App {
@@ -509,6 +519,7 @@ impl App {
             ID_START_MINIMIZED,
             c.start_with_os && c.start_minimized,
         );
+        set_check(self.hwnd, ID_UPDATE_AUTO, c.auto_check_updates);
         self.update_auto_controls();
         self.update_startup_controls();
     }
@@ -531,6 +542,7 @@ impl App {
         c.enable_shutdown = real;
         c.start_with_os = get_check(self.hwnd, ID_START_WITH_WINDOWS);
         c.start_minimized = c.start_with_os && get_check(self.hwnd, ID_START_MINIMIZED);
+        c.auto_check_updates = get_check(self.hwnd, ID_UPDATE_AUTO);
         c.validate()?;
         Ok(c)
     }
@@ -609,7 +621,11 @@ impl App {
         } else {
             None
         };
+        let previous_auto_check = self.config.auto_check_updates;
         self.config = c.clone();
+        if c.auto_check_updates && !previous_auto_check {
+            self.last_update_check = None;
+        }
         let _ = self.tx.send(Command::SaveConfig(c));
         self.load_form();
         if let Some(e) = startup_error {
@@ -686,6 +702,126 @@ impl App {
                 EnableWindow(button, 0);
             }
         }
+    }
+
+    fn set_update_button_enabled(&self, enabled: bool) {
+        unsafe {
+            let button = GetDlgItem(self.hwnd, ID_UPDATE_CHECK as i32);
+            if !button.is_null() {
+                EnableWindow(button, if enabled { 1 } else { 0 });
+                InvalidateRect(button, std::ptr::null(), 1);
+            }
+        }
+    }
+
+    fn update_auto_checkbox_changed(&mut self) {
+        let enabled = get_check(self.hwnd, ID_UPDATE_AUTO);
+        if enabled == self.config.auto_check_updates {
+            return;
+        }
+        let mut updated = self.config.clone();
+        updated.auto_check_updates = enabled;
+        if let Err(e) = Config::save(&self.config_path, &updated) {
+            set_check(self.hwnd, ID_UPDATE_AUTO, self.config.auto_check_updates);
+            self.alert(
+                "Update setting not saved",
+                &format!("Cannot write {}: {e}", self.config_path.display()),
+                DialogKind::Error,
+            );
+            return;
+        }
+        self.config.auto_check_updates = enabled;
+        if enabled {
+            self.last_update_check = None;
+        }
+        let _ = self.tx.send(Command::SaveConfig(updated));
+    }
+
+    fn start_update_check(&mut self) {
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        self.update_status = "Checking for updates...".to_string();
+        set_text(self.hwnd, ID_UPDATE_STATUS, &self.update_status);
+        self.set_update_button_enabled(false);
+        self.last_update_check = Some(Instant::now());
+        self.updates.check();
+    }
+
+    fn request_update_check(&mut self) {
+        if self.update_busy {
+            return;
+        }
+        let pending = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.shutdown_pending)
+            .unwrap_or(false)
+            || self.shutting_down.load(Ordering::SeqCst);
+        if pending {
+            self.alert(
+                "Updates",
+                "A shutdown is pending. Check for updates after you cancel it.",
+                DialogKind::Warning,
+            );
+            return;
+        }
+        self.start_update_check();
+    }
+
+    fn maybe_auto_update_check(&mut self) {
+        if !self.config.auto_check_updates || self.update_busy {
+            return;
+        }
+        if let Some(last) = self.last_update_check {
+            if last.elapsed() < crate::update::CHECK_INTERVAL {
+                return;
+            }
+        }
+        let pending = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.shutdown_pending)
+            .unwrap_or(false)
+            || self.shutting_down.load(Ordering::SeqCst);
+        if pending {
+            return;
+        }
+        self.start_update_check();
+    }
+
+    fn drain_update_events(&mut self) -> bool {
+        let mut restart = false;
+        while let Some(event) = self.updates.try_recv() {
+            match event {
+                UpdateEvent::UpToDate => {
+                    self.update_busy = false;
+                    self.update_status = "You are up to date.".to_string();
+                    self.set_update_button_enabled(true);
+                }
+                UpdateEvent::UpdateAvailable(info) => {
+                    self.update_status = format!(
+                        "Version {} is available. Downloading update...",
+                        info.version
+                    );
+                }
+                UpdateEvent::Restarting(info) => {
+                    self.update_status = format!(
+                        "Update {} is ready. Restarting...",
+                        info.version
+                    );
+                    restart = true;
+                }
+                UpdateEvent::Error(message) => {
+                    self.update_busy = false;
+                    self.update_status = format!("Update failed: {message}");
+                    self.set_update_button_enabled(true);
+                }
+            }
+            set_text(self.hwnd, ID_UPDATE_STATUS, &self.update_status);
+        }
+        restart
     }
 
     fn exit(&mut self) {
@@ -779,6 +915,10 @@ pub fn run(
             dialog_open: false,
             exit_requested: false,
             pending_notice: None,
+            updates: UpdateHandle::spawn(),
+            update_busy: false,
+            update_status: format!("Current version: {}", crate::update::CURRENT_VERSION),
+            last_update_check: None,
         });
 
         let title = wide("UPS Monitor");
@@ -790,7 +930,7 @@ pub fn run(
             100,
             100,
             600,
-            660,
+            800,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinstance,
@@ -819,6 +959,7 @@ pub fn run(
             ));
         }
         SetTimer(hwnd, TIMER_ID, 1000, None);
+        app.maybe_auto_update_check();
         if !app.config.start_minimized || !app.config.start_with_os {
             ShowWindow(hwnd, SW_SHOW);
             UpdateWindow(hwnd);
@@ -1348,6 +1489,59 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         552,
         20,
     );
+    add_control(
+        hwnd,
+        hinstance,
+        fonts.value,
+        ID_UPDATE_SECTION,
+        "STATIC",
+        "Updates",
+        label,
+        24,
+        638,
+        320,
+        22,
+    );
+    add_control(
+        hwnd,
+        hinstance,
+        fonts.label,
+        ID_UPDATE_AUTO,
+        "BUTTON",
+        "Automatically Check For Updates",
+        check,
+        24,
+        670,
+        330,
+        22,
+    );
+    add_control(
+        hwnd,
+        hinstance,
+        fonts.button,
+        ID_UPDATE_CHECK,
+        "BUTTON",
+        "Check For Updates",
+        button,
+        406,
+        662,
+        170,
+        34,
+    );
+    let version_text = format!("Current version: {}", crate::update::CURRENT_VERSION);
+    add_control(
+        hwnd,
+        hinstance,
+        fonts.label,
+        ID_UPDATE_STATUS,
+        "STATIC",
+        &version_text,
+        label,
+        24,
+        704,
+        552,
+        40,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1481,7 +1675,7 @@ unsafe extern "system" fn main_proc(
 
             let pen = CreatePen(PS_SOLID as i32, 1, 0x00E0_E0E0);
             let old_pen = SelectObject(hdc, pen as HGDIOBJ);
-            for y in [118, 280, 506] {
+            for y in [118, 280, 506, 622] {
                 MoveToEx(hdc, 24, y, std::ptr::null_mut());
                 LineTo(hdc, rect.right - 24, y);
             }
@@ -1508,6 +1702,7 @@ unsafe extern "system" fn main_proc(
                 || id == ID_LOAD as i32
                 || id == ID_UPDATED as i32
                 || id == ID_SECTION as i32
+                || id == ID_UPDATE_SECTION as i32
                 || id == ID_MODE as i32
             {
                 0x0020_2020
@@ -1542,17 +1737,27 @@ unsafe extern "system" fn main_proc(
                 ID_SAVE => (0x00EB_6325, 0x00D8_4E1D, 0x00FF_FFFF, "Save settings"),
                 ID_SHUTDOWN_NOW => (0x0026_26DC, 0x001C_1CB9, 0x00FF_FFFF, "Shut down now"),
                 ID_CANCEL_SHUTDOWN => (0x00EB_E7E5, 0x00DB_D5D1, 0x0027_1811, "Cancel shutdown"),
+                ID_UPDATE_CHECK => (0x00EB_E7E5, 0x00DB_D5D1, 0x0027_1811, "Check For Updates"),
                 _ => return 0,
             };
             draw_button(dis, app.fonts.button, normal, pressed, text_color, label)
         }
         WM_SNAPSHOT => {
             app.drain_snapshots();
+            if app.drain_update_events() {
+                app.exit();
+                return 0;
+            }
             0
         }
         WM_TIMER => {
             if wparam == TIMER_ID {
                 app.drain_snapshots();
+                if app.drain_update_events() {
+                    app.exit();
+                    return 0;
+                }
+                app.maybe_auto_update_check();
             }
             0
         }
@@ -1586,8 +1791,10 @@ unsafe extern "system" fn main_proc(
                 ID_SAVE => app.save(),
                 ID_AUTO => app.update_auto_controls(),
                 ID_START_WITH_WINDOWS => app.update_startup_controls(),
+                ID_UPDATE_AUTO => app.update_auto_checkbox_changed(),
                 ID_SHUTDOWN_NOW => app.request_shutdown(),
                 ID_CANCEL_SHUTDOWN => app.cancel_shutdown(),
+                ID_UPDATE_CHECK => app.request_update_check(),
                 _ => {}
             }
             0

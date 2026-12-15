@@ -143,5 +143,6 @@ your UPS before you publish it.
 
 - The AppImage is an x86_64 build.
 - The udev rule is an example, not a universal rule.
-- The app does not install itself and does not use the network.
+- The app does not install itself. It uses the network only to check GitHub
+  Releases for updates and download a newer AppImage.
 - The AppImage build is not tested on real UPS hardware in CI.

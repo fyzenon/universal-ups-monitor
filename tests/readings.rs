@@ -319,6 +319,7 @@ fn config_defaults() {
     assert!(!c.enable_shutdown);
     assert!(!c.start_with_os);
     assert!(!c.start_minimized);
+    assert!(c.auto_check_updates);
 }
 
 #[test]
@@ -332,6 +333,7 @@ dry_run = false
 enable_shutdown = true
 start_with_os = true
 start_minimized = true
+auto_check_updates = false
 latch_reset_seconds = 90
 log_path = a.log
 status_path = a.txt
@@ -346,6 +348,7 @@ status_path = a.txt
     assert!(c.enable_shutdown);
     assert!(c.start_with_os);
     assert!(c.start_minimized);
+    assert!(!c.auto_check_updates);
     assert_eq!(c.latch_reset_seconds, 90);
     assert_eq!(c.log_path.to_str(), Some("a.log"));
     assert_eq!(c.status_path.to_str(), Some("a.txt"));
