@@ -116,7 +116,8 @@ The backend runs the system `shutdown` command:
 - `shutdown -P now "message"` for a zero warning period.
 - `shutdown -P +N "message"` for a warning period, where N is rounded up to
   whole minutes.
-- `shutdown -c` to cancel.
+- `shutdown -c` to cancel. The monitor runs this automatically if AC power
+  returns during an automatic shutdown.
 
 A normal desktop session may ask for permission through polkit. A headless
 session needs root or a polkit rule that permits the user. The app does not
@@ -190,6 +191,7 @@ hardware in this repository yet.
 - [ ] Unplug AC: on-battery shows; values change; no false shutdown.
 - [ ] Unplug USB: status becomes `UNAVAILABLE`; no shutdown.
 - [ ] Save settings; restart; settings persist.
+- [ ] A second launch exits and does not start a second monitor.
 - [ ] Close hides the window; tray icon stays.
 - [ ] Tray menu has **Open GUI** and **Exit Monitor**.
 - [ ] Tray colors: red with no UPS, yellow with automatic shutdown off, green

@@ -19,6 +19,7 @@ pub enum Decision {
     None,
     WouldShutdown { reason: String },
     Shutdown { reason: String },
+    CancelAutoShutdown { reason: String },
     Cancel { reason: String },
 }
 
@@ -28,6 +29,7 @@ pub struct State {
     pub latch: bool,
     pub latch_clear_since: Option<SystemTime>,
     pub pending_since: Option<SystemTime>,
+    pub auto_shutdown_pending: bool,
 }
 
 /// Pure decision function. It never guesses: a missing AC state, a missing
@@ -38,6 +40,13 @@ pub fn evaluate(
     reading: &Reading,
     now: SystemTime,
 ) -> Decision {
+    if state.auto_shutdown_pending && reading.ac_present.value() == Some(true) {
+        state.auto_shutdown_pending = false;
+        return Decision::CancelAutoShutdown {
+            reason: "AC present".to_string(),
+        };
+    }
+
     let threshold = match config.shutdown_threshold_percent {
         Some(t) => t,
         None => return Decision::None,
@@ -143,6 +152,35 @@ fn cancel_if_pending(state: &mut State, reason: &str) -> Decision {
     }
 }
 
+fn send_gui_snapshot(
+    gui: Option<&GuiLink>,
+    config: &Config,
+    state: &State,
+    reading: &Reading,
+    read_state: &str,
+    shutdown_pending: bool,
+    notice: &mut Option<String>,
+) {
+    let Some(link) = gui else {
+        return;
+    };
+    let auto_shutdown = config.shutdown_threshold_percent.is_some()
+        && config.enable_shutdown
+        && !config.dry_run;
+    let connected = read_state == "OK";
+    let tray = crate::ui::tray_state(connected, auto_shutdown);
+    let _ = link.snapshots.send(crate::ui::Snapshot {
+        reading: reading.clone(),
+        read_state: read_state.to_string(),
+        latch: state.latch,
+        auto_shutdown,
+        tray,
+        shutdown_pending,
+        notice: notice.take(),
+    });
+    crate::ui::post_snapshot_ready();
+}
+
 /// Channel endpoints used in GUI mode.
 pub struct GuiLink {
     pub snapshots: std::sync::mpsc::Sender<crate::ui::Snapshot>,
@@ -166,6 +204,9 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
     let mut last_printed = String::new();
     let mut shutdown_pending = false;
     let mut notice: Option<String> = None;
+    let mut last_reading: Option<Reading> = None;
+    let mut last_read_state = String::new();
+    let mut pending_command: Option<crate::ui::Command> = None;
 
     logger.log(
         "INFO",
@@ -186,7 +227,16 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
             if link.stop.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(());
             }
-            while let Ok(command) = link.commands.try_recv() {
+            let mut processed_command = false;
+            loop {
+                let command = match pending_command.take() {
+                    Some(command) => command,
+                    None => match link.commands.try_recv() {
+                        Ok(command) => command,
+                        Err(_) => break,
+                    },
+                };
+                processed_command = true;
                 match command {
                     crate::ui::Command::SaveConfig(new_config) => {
                         logger.log(
@@ -212,6 +262,7 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
                             Ok(()) => {
                                 shutdown_pending = true;
                                 state.latch = true;
+                                state.auto_shutdown_pending = false;
                                 logger.log("WARN", "shutdown request accepted");
                             }
                             Err(e) => logger.log("ERROR", &format!("shutdown failed: {e}")),
@@ -228,12 +279,14 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
                         match crate::shutdown::abort() {
                             Ok(()) => {
                                 shutdown_pending = false;
+                                state.auto_shutdown_pending = false;
                                 notice = Some("Shutdown cancelled.".to_string());
                                 logger.log("WARN", "shutdown cancelled");
                             }
                             Err(e) => {
                                 if e == "no shutdown is in progress" {
                                     shutdown_pending = false;
+                                    state.auto_shutdown_pending = false;
                                     notice = Some("No shutdown is pending.".to_string());
                                 } else {
                                     notice = Some(format!("Could not cancel shutdown: {e}"));
@@ -246,6 +299,19 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
                         logger.log("INFO", "exit requested from the GUI");
                         return Ok(());
                     }
+                }
+            }
+            if processed_command {
+                if let Some(reading) = last_reading.as_ref() {
+                    send_gui_snapshot(
+                        gui.as_ref(),
+                        &config,
+                        &state,
+                        reading,
+                        &last_read_state,
+                        shutdown_pending,
+                        &mut notice,
+                    );
                 }
             }
         }
@@ -375,9 +441,35 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
                 match crate::shutdown::initiate(&reason, config.shutdown_warning_seconds) {
                     Ok(()) => {
                         shutdown_pending = true;
+                        state.auto_shutdown_pending = true;
                         logger.log("WARN", "shutdown request accepted");
                     }
                     Err(e) => logger.log("ERROR", &format!("shutdown failed: {e}")),
+                }
+            }
+            Decision::CancelAutoShutdown { reason } => {
+                logger.log(
+                    "WARN",
+                    &format!("automatic shutdown cancel requested: {reason}"),
+                );
+                match crate::shutdown::abort() {
+                    Ok(()) => {
+                        shutdown_pending = false;
+                        notice = Some("Shutdown cancelled: AC power returned.".to_string());
+                        logger.log("WARN", "automatic shutdown cancelled");
+                    }
+                    Err(e) if e == "no shutdown is in progress" => {
+                        shutdown_pending = false;
+                        notice = Some("Shutdown cancelled: AC power returned.".to_string());
+                        logger.log("WARN", "automatic shutdown was no longer pending");
+                    }
+                    Err(e) => {
+                        state.auto_shutdown_pending = true;
+                        logger.log(
+                            "ERROR",
+                            &format!("could not cancel automatic shutdown: {e}"),
+                        );
+                    }
                 }
             }
             Decision::Cancel { reason } => {
@@ -386,49 +478,50 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
             Decision::None => {}
         }
 
-        if let Some(link) = gui.as_ref() {
-            let auto_shutdown = config.shutdown_threshold_percent.is_some()
-                && config.enable_shutdown
-                && !config.dry_run;
-            let connected = read_state == "OK";
-            let tray = crate::ui::tray_state(connected, auto_shutdown);
-            let _ = link.snapshots.send(crate::ui::Snapshot {
-                reading: reading.clone(),
-                read_state: read_state.clone(),
-                latch: state.latch,
-                auto_shutdown,
-                tray,
-                shutdown_pending,
-                notice: notice.take(),
-            });
-        }
+        last_reading = Some(reading.clone());
+        last_read_state = read_state.clone();
+        send_gui_snapshot(
+            gui.as_ref(),
+            &config,
+            &state,
+            &reading,
+            &read_state,
+            shutdown_pending,
+            &mut notice,
+        );
 
         if mode == Mode::Once {
             break;
         }
-        match gui.as_ref() {
-            Some(link) => sleep_interruptible(
-                Duration::from_secs(config.poll_interval_seconds),
-                &link.stop,
-            ),
-            None => std::thread::sleep(Duration::from_secs(config.poll_interval_seconds)),
+        if let Some(link) = gui.as_ref() {
+            let deadline =
+                std::time::Instant::now() + Duration::from_secs(config.poll_interval_seconds);
+            loop {
+                if link.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Ok(());
+                }
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let wait = (deadline - now).min(Duration::from_millis(100));
+                match link.commands.recv_timeout(wait) {
+                    Ok(command) => {
+                        pending_command = Some(command);
+                        break;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        std::thread::sleep(wait);
+                    }
+                }
+            }
+        } else {
+            std::thread::sleep(Duration::from_secs(config.poll_interval_seconds));
         }
     }
 
     Ok(())
-}
-
-fn sleep_interruptible(total: Duration, stop: &std::sync::atomic::AtomicBool) {
-    let step = Duration::from_millis(100);
-    let mut left = total;
-    while !left.is_zero() {
-        if stop.load(std::sync::atomic::Ordering::SeqCst) {
-            return;
-        }
-        let d = left.min(step);
-        std::thread::sleep(d);
-        left -= d;
-    }
 }
 
 fn render_status(config: &Config, state: &State, reading: &Reading, read_state: &str) -> String {

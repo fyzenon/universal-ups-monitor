@@ -19,6 +19,7 @@ shutdown_delay_seconds = 0
 
 # Warning period passed to the platform shutdown operation, in seconds.
 # Linux rounds this up to whole minutes for the `shutdown` command.
+# An automatic shutdown is cancelled if AC power returns before it completes.
 shutdown_warning_seconds = 30
 
 # Dry run logs "would shut down" and never shuts down.

@@ -72,6 +72,18 @@ fn real_main() -> Result<(), String> {
         i += 1;
     }
 
+    let _instance = match ups_monitor::instance::acquire()? {
+        Some(guard) => guard,
+        None => {
+            eprintln!("ups-monitor is already running");
+            #[cfg(windows)]
+            if mode == Mode::Gui {
+                ups_monitor::gui::activate_existing();
+            }
+            return Ok(());
+        }
+    };
+
     let config_path = config_path.unwrap_or_else(|| PathBuf::from("ups-monitor.conf"));
     let mut config = Config::load_optional(&config_path)?;
     // Relative log and status paths belong to the config file, not to the
@@ -101,7 +113,7 @@ fn real_main() -> Result<(), String> {
     }
 
     if mode != Mode::Gui {
-        println!("ups-monitor 0.1.0");
+        println!("ups-monitor 0.1.1");
         println!("Mode: {mode:?}");
         println!("Log: {}", config.log_path.display());
         println!("Status: {}", config.status_path.display());
@@ -177,7 +189,7 @@ fn real_main() -> Result<(), String> {
 
 fn print_usage() {
     println!(
-        "ups-monitor 0.1.0 - USB HID UPS monitor
+        "ups-monitor 0.1.1 - USB HID UPS monitor
 
 Usage:
   ups-monitor [--config PATH] [--test | --once | --monitor] [--interval SECONDS] [--log PATH] [--status PATH]

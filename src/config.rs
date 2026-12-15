@@ -174,6 +174,19 @@ fn parse_bool(value: &str, key: &str, idx: usize) -> Result<bool, String> {
     }
 }
 
+/// Parse the battery percentage field from the GUI. The GUI uses a separate
+/// enable checkbox, so `off` is not accepted here.
+pub fn parse_battery_threshold(text: &str) -> Result<u8, String> {
+    let value: u8 = text
+        .trim()
+        .parse()
+        .map_err(|_| "Battery level must be a whole number from 1 to 100.".to_string())?;
+    if !(1..=100).contains(&value) {
+        return Err("Battery level must be a whole number from 1 to 100.".to_string());
+    }
+    Ok(value)
+}
+
 fn parse_threshold(value: &str, key: &str, idx: usize) -> Result<Option<u8>, String> {
     if matches!(value, "off" | "none" | "disabled") {
         return Ok(None);

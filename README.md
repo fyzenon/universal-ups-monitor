@@ -259,22 +259,30 @@ The tray icon color shows the state:
 | Green | UPS connected and automatic shutdown is armed for a real shutdown. |
 
 **Save settings** writes the same `ups-monitor.conf` and updates the running
-monitor. **Shut down now** is a manual action: it asks for confirmation and
-then calls the platform shutdown API or command. It does not depend on the
-automatic threshold settings.
+monitor. Settings and shutdown controls update the window and tray at once.
+The next UPS reading still follows `poll_interval_seconds`. **Shut down now** is
+a manual action: it asks for confirmation and then calls the platform shutdown
+API or command. It does not depend on the automatic threshold settings.
 
-**When threshold is reached** has two choices. **Log only** writes the decision
-to the log and never shuts down. **Real shutdown** shuts down the operating
-system. The **Enable automatic shutdown** checkbox must also be on.
+**Shut down when at or below** is the battery percentage that starts automatic
+shutdown. When you enable automatic shutdown, the default is 20%. **Action at
+this level** has two choices. **Log only** writes the decision to the log and
+never shuts down. **Real shutdown** shuts down the operating system. The
+**Enable automatic shutdown** checkbox must also be on.
 
-**Start with Windows** adds a current-user Run entry when you save. **Start
-with Linux** writes an XDG autostart entry. **Start minimized to tray** starts
-the app with only the tray icon next time; click the icon to open the window.
+**Start with Windows** adds a current-user Run entry when you save. Unchecking
+it removes the entry when you save. Task Manager can still enable or disable
+the UPS Monitor startup item. Saving other settings in the app does not
+override a Task Manager choice. **Start with Linux** writes an XDG autostart
+entry. **Start minimized to tray** starts the app with only the tray icon next
+time; click the icon to open the window. On Windows it is disabled when **Start
+with Windows** is unchecked.
 
 If an automatic or manual shutdown starts, the window shows **Cancel shutdown**.
 Click it to call `AbortSystemShutdown` on Windows or `shutdown -c` on Linux.
-The monitor keeps the shutdown latch engaged, so it does not immediately
-trigger again.
+If AC power returns during an automatic shutdown, the monitor cancels it
+automatically. The monitor keeps the shutdown latch engaged, so it does not
+immediately trigger again.
 
 The Windows GUI has no console window. `--test`, `--once`, and `--monitor` keep
 their console output on both platforms.
@@ -309,6 +317,10 @@ target/release/ups-monitor.exe --config ups-monitor.conf  # Windows
 
 `--gui` and `--tray` are accepted as explicit names for the default GUI mode.
 
+Only one instance can run at a time. A second launch exits without starting a
+second monitor. On Windows, a second launch brings the existing GUI window to
+the front when it exists.
+
 ## Configuration
 
 Copy `ups-monitor.conf.example` to `ups-monitor.conf`. All keys are optional.
@@ -319,9 +331,9 @@ The defaults are safe: threshold off, dry run on, real shutdown off. Relative
 | --- | --- | --- |
 | `poll_interval_seconds` | 5 | Read interval. |
 | `stale_after_seconds` | 30 | A reading older than this is stale and cannot trigger shutdown. |
-| `shutdown_threshold_percent` | `off` | Charge threshold. `off` disables the threshold. |
+| `shutdown_threshold_percent` | `off` | Battery percentage at or below which automatic shutdown starts. `off` disables the threshold. |
 | `shutdown_delay_seconds` | 0 | Wait after the threshold before shutdown. 0 means no delay. |
-| `shutdown_warning_seconds` | 30 | Warning period passed to the platform shutdown operation. Linux rounds minutes up for `shutdown`. |
+| `shutdown_warning_seconds` | 30 | Warning period passed to the platform shutdown operation. Linux rounds minutes up for `shutdown`. Automatic shutdown cancels if AC returns. |
 | `dry_run` | `true` | Log "would shut down" and never shut down. |
 | `enable_shutdown` | `false` | Explicit switch for real shutdown. Requires `dry_run = false`. |
 | `start_with_os` | `false` | Add a Windows Run entry or a Linux XDG autostart entry. The GUI sets this when you save. `start_with_windows` is accepted as a legacy alias. |
@@ -479,9 +491,10 @@ when it is large.
 - The app does not control the UPS beeper or any UPS settings.
 - The latch is in memory. A restart clears it.
 - The log has no rotation.
-- The GUI has no installer and no single-instance guard. **Start with OS**
-  uses the current-user Run key on Windows or an XDG autostart entry on Linux;
-  it needs no administrator rights.
+- The app runs one monitor instance at a time for each user. A second launch
+  exits. The GUI has no installer. **Start with OS** uses the current-user Run
+  key on Windows or an XDG autostart entry on Linux; it needs no administrator
+  rights.
 - The Windows taskbar icon uses the standard notification area. Windows may put
   it in the overflow area; drag it onto the taskbar to keep it visible.
 

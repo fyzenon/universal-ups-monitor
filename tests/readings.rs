@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime};
 
-use ups_monitor::config::Config;
+use ups_monitor::config::{parse_battery_threshold, Config};
 use ups_monitor::model::{
     validate_bool, validate_charge, validate_load, validate_runtime, validate_voltage, DeviceInfo,
     Field, Reading,
@@ -171,6 +171,78 @@ fn ac_return_cancels_pending() {
 }
 
 #[test]
+fn auto_shutdown_cancels_when_ac_returns() {
+    let now = SystemTime::now();
+    let mut state = State {
+        latch: true,
+        auto_shutdown_pending: true,
+        ..Default::default()
+    };
+    let online = reading(Some(true), Some(false), Some(10));
+    assert_eq!(
+        evaluate(&cfg(Some(20), 0), &mut state, &online, now),
+        Decision::CancelAutoShutdown {
+            reason: "AC present".to_string()
+        }
+    );
+    assert!(!state.auto_shutdown_pending);
+    assert!(state.latch);
+}
+
+#[test]
+fn auto_shutdown_cancels_when_threshold_turns_off() {
+    let now = SystemTime::now();
+    let mut state = State {
+        latch: true,
+        auto_shutdown_pending: true,
+        ..Default::default()
+    };
+    let online = reading(Some(true), Some(false), Some(10));
+    assert_eq!(
+        evaluate(&cfg(None, 0), &mut state, &online, now),
+        Decision::CancelAutoShutdown {
+            reason: "AC present".to_string()
+        }
+    );
+    assert!(!state.auto_shutdown_pending);
+}
+
+#[test]
+fn auto_shutdown_stays_pending_without_ac() {
+    let now = SystemTime::now();
+    let mut state = State {
+        latch: true,
+        auto_shutdown_pending: true,
+        ..Default::default()
+    };
+    let on_batt = reading(Some(false), Some(true), Some(10));
+    assert_eq!(
+        evaluate(&cfg(Some(20), 0), &mut state, &on_batt, now),
+        Decision::None
+    );
+    assert!(state.auto_shutdown_pending);
+    assert!(state.latch);
+}
+
+#[test]
+fn auto_shutdown_does_not_cancel_when_ac_is_unavailable() {
+    let now = SystemTime::now();
+    let mut state = State {
+        last_complete_read: Some(now),
+        latch: true,
+        auto_shutdown_pending: true,
+        ..Default::default()
+    };
+    let unknown = reading(None, None, Some(10));
+    assert_eq!(
+        evaluate(&cfg(Some(20), 0), &mut state, &unknown, now),
+        Decision::None
+    );
+    assert!(state.auto_shutdown_pending);
+    assert!(state.latch);
+}
+
+#[test]
 fn latch_clears_after_ac_return_and_recovery() {
     let now = SystemTime::now();
     let mut state = State::default();
@@ -299,4 +371,15 @@ fn config_rejects_unknown_key() {
 #[test]
 fn config_rejects_bad_threshold() {
     assert!(Config::from_str("shutdown_threshold_percent = 101\n").is_err());
+}
+
+#[test]
+fn gui_battery_threshold_accepts_1_to_100_only() {
+    assert_eq!(parse_battery_threshold("20"), Ok(20));
+    assert_eq!(parse_battery_threshold(" 100 "), Ok(100));
+    assert_eq!(parse_battery_threshold("1"), Ok(1));
+    assert!(parse_battery_threshold("0").is_err());
+    assert!(parse_battery_threshold("101").is_err());
+    assert!(parse_battery_threshold("off").is_err());
+    assert!(parse_battery_threshold("").is_err());
 }

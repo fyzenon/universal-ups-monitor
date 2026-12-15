@@ -33,7 +33,7 @@ use windows_sys::Win32::UI::Controls::{
     BST_CHECKED, BST_UNCHECKED, DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, SetFocus, VK_ESCAPE, VK_RETURN,
+    EnableWindow, IsWindowEnabled, SetFocus, VK_ESCAPE, VK_RETURN,
 };
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
@@ -41,15 +41,18 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetDlgCtrlID,
+    DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos,
+    GetDlgCtrlID,
     GetDlgItem, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
     IsDialogMessageW, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, MessageBoxW,
     PostMessageW, PostQuitMessage, RegisterClassW,
     SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
     TrackPopupMenu, TranslateMessage, BS_AUTOCHECKBOX, BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL,
-    CB_SETCURSEL, CBS_DROPDOWNLIST, CREATESTRUCTW, ES_AUTOHSCROLL, GWLP_USERDATA, ICONINFO,
+    CB_SETCURSEL, CBS_DROPDOWNLIST, CREATESTRUCTW, ES_AUTOHSCROLL, ES_NUMBER, GWLP_USERDATA,
+    ICONINFO,
     ICON_BIG, ICON_SMALL, IDC_ARROW, IDCANCEL, IDOK, MB_ICONERROR, MB_OK, MF_STRING, MSG, SW_HIDE,
-    SW_SHOW, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN,
+    SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLORBTN,
     WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_GETICON, WM_KEYDOWN,
     WM_LBUTTONUP, WM_NCCREATE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SETICON, WM_TIMER,
     WNDCLASSW,
@@ -71,6 +74,7 @@ fn tray_color(state: TrayState) -> u32 {
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHUTDOWN_DONE: u32 = WM_APP + 3;
+const WM_SNAPSHOT: u32 = WM_APP + 4;
 const TIMER_ID: usize = 1;
 const TRAY_ID: u32 = 1;
 
@@ -98,6 +102,7 @@ const ID_PENDING: usize = 120;
 const ID_MODE: usize = 121;
 const ID_START_WITH_WINDOWS: usize = 122;
 const ID_START_MINIMIZED: usize = 123;
+const ID_THRESHOLD_UNIT: usize = 124;
 const ID_SHUTDOWN_NOW: usize = 2000;
 const ID_CANCEL_SHUTDOWN: usize = 2001;
 
@@ -420,6 +425,40 @@ impl App {
         }
     }
 
+    fn drain_snapshots(&mut self) {
+        let mut got_snapshot = false;
+        let mut notice = None;
+        while let Ok(mut snapshot) = self.rx.try_recv() {
+            notice = snapshot.notice.take();
+            self.snapshot = Some(snapshot);
+            got_snapshot = true;
+        }
+        if got_snapshot {
+            self.update_labels();
+            let update = self.snapshot.as_ref().map(|s| {
+                let mut tip = format!("UPS Monitor - {} ({})", s.tray.label(), s.read_state);
+                if s.shutdown_pending {
+                    tip.push_str(" - shutdown pending");
+                }
+                (s.tray, tip)
+            });
+            if let Some((tray, tip)) = update {
+                if self.tray_state != Some(tray) || self.tray_tip != tip {
+                    self.set_tray(tray, &tip);
+                }
+            }
+        }
+        if let Some(n) = notice {
+            self.pending_notice = Some(n);
+        }
+        if !self.dialog_open {
+            if let Some(n) = self.pending_notice.take() {
+                self.shutting_down.store(false, Ordering::SeqCst);
+                self.alert("UPS Monitor", &n, DialogKind::Warning);
+            }
+        }
+    }
+
     fn update_pending_controls(&self) {
         let pending = self
             .snapshot
@@ -465,29 +504,21 @@ impl App {
             if c.enable_shutdown && !c.dry_run { 1 } else { 0 },
         );
         set_check(self.hwnd, ID_START_WITH_WINDOWS, c.start_with_os);
-        set_check(self.hwnd, ID_START_MINIMIZED, c.start_minimized);
+        set_check(
+            self.hwnd,
+            ID_START_MINIMIZED,
+            c.start_with_os && c.start_minimized,
+        );
         self.update_auto_controls();
+        self.update_startup_controls();
     }
 
     fn read_form(&self) -> Result<Config, String> {
         let mut c = self.config.clone();
         if get_check(self.hwnd, ID_AUTO) {
             let threshold = get_text(self.hwnd, ID_THRESHOLD);
-            let threshold = threshold.trim();
             c.shutdown_threshold_percent =
-                if matches!(threshold, "off" | "none" | "disabled" | "") {
-                    None
-                } else {
-                    let n: u8 = threshold.parse().map_err(|_| {
-                        "Threshold must be a whole number from 1 to 100, or off.".to_string()
-                    })?;
-                    if !(1..=100).contains(&n) {
-                        return Err(
-                            "Threshold must be a whole number from 1 to 100, or off.".to_string()
-                        );
-                    }
-                    Some(n)
-                };
+                Some(crate::config::parse_battery_threshold(&threshold)?);
         } else {
             c.shutdown_threshold_percent = None;
         }
@@ -499,19 +530,46 @@ impl App {
         c.dry_run = !real;
         c.enable_shutdown = real;
         c.start_with_os = get_check(self.hwnd, ID_START_WITH_WINDOWS);
-        c.start_minimized = get_check(self.hwnd, ID_START_MINIMIZED);
+        c.start_minimized = c.start_with_os && get_check(self.hwnd, ID_START_MINIMIZED);
         c.validate()?;
         Ok(c)
     }
 
     fn update_auto_controls(&self) {
         let enabled = get_check(self.hwnd, ID_AUTO);
+        if enabled {
+            let threshold = get_text(self.hwnd, ID_THRESHOLD);
+            if crate::config::parse_battery_threshold(&threshold).is_err() {
+                set_text(self.hwnd, ID_THRESHOLD, "20");
+            }
+        }
         unsafe {
-            for id in [ID_THRESHOLD, ID_DELAY, ID_WARNING, ID_MODE] {
+            for id in [
+                ID_THRESHOLD,
+                ID_THRESHOLD_UNIT,
+                ID_DELAY,
+                ID_WARNING,
+                ID_MODE,
+            ] {
                 let child = GetDlgItem(self.hwnd, id as i32);
                 if !child.is_null() {
                     EnableWindow(child, if enabled { 1 } else { 0 });
+                    InvalidateRect(child, std::ptr::null(), 1);
                 }
+            }
+        }
+    }
+
+    fn update_startup_controls(&self) {
+        let enabled = get_check(self.hwnd, ID_START_WITH_WINDOWS);
+        unsafe {
+            let child = GetDlgItem(self.hwnd, ID_START_MINIMIZED as i32);
+            if !child.is_null() {
+                if !enabled {
+                    set_check(self.hwnd, ID_START_MINIMIZED, false);
+                }
+                EnableWindow(child, if enabled { 1 } else { 0 });
+                InvalidateRect(child, std::ptr::null(), 1);
             }
         }
     }
@@ -525,9 +583,13 @@ impl App {
             }
         };
         if c.shutdown_threshold_percent.is_some() && c.enable_shutdown && !c.dry_run {
+            let level = c.shutdown_threshold_percent.unwrap_or(0);
+            let message = format!(
+                "Windows will shut down automatically when the battery charge is at or below {level}%.\n\nContinue?"
+            );
             if !self.confirm(
                 "Enable real shutdown?",
-                "Windows will shut down when the battery reaches the threshold.\n\nContinue?",
+                &message,
                 "Continue",
                 DialogKind::Confirm,
             ) {
@@ -542,8 +604,11 @@ impl App {
             );
             return;
         }
-        let startup_error =
-            crate::startup::set_enabled(c.start_with_os, &self.config_path).err();
+        let startup_error = if c.start_with_os != self.config.start_with_os {
+            crate::startup::set_enabled(c.start_with_os, &self.config_path).err()
+        } else {
+            None
+        };
         self.config = c.clone();
         let _ = self.tx.send(Command::SaveConfig(c));
         self.load_form();
@@ -754,7 +819,7 @@ pub fn run(
             ));
         }
         SetTimer(hwnd, TIMER_ID, 1000, None);
-        if !app.config.start_minimized {
+        if !app.config.start_minimized || !app.config.start_with_os {
             ShowWindow(hwnd, SW_SHOW);
             UpdateWindow(hwnd);
         }
@@ -771,7 +836,8 @@ pub fn run(
 
 unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
     let label = WS_CHILD | WS_VISIBLE | SS_LEFT;
-    let edit = WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL as u32;
+    let number_edit =
+        WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL as u32 | ES_NUMBER as u32;
     let check = WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX as u32;
     let button = WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32;
     let hidden_button = WS_CHILD | BS_OWNERDRAW as u32;
@@ -1064,7 +1130,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         fonts.label,
         0,
         "STATIC",
-        "Shut down at or below (%)",
+        "Shut down when at or below",
         label,
         24,
         350,
@@ -1078,7 +1144,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         ID_THRESHOLD,
         "EDIT",
         "off",
-        edit,
+        number_edit,
         230,
         346,
         70,
@@ -1088,9 +1154,22 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         hwnd,
         hinstance,
         fonts.label,
+        ID_THRESHOLD_UNIT,
+        "STATIC",
+        "%",
+        label,
+        304,
+        350,
+        24,
+        20,
+    );
+    add_control(
+        hwnd,
+        hinstance,
+        fonts.label,
         0,
         "STATIC",
-        "Delay (seconds)",
+        "Delay after level (seconds)",
         label,
         24,
         380,
@@ -1104,7 +1183,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         ID_DELAY,
         "EDIT",
         "0",
-        edit,
+        number_edit,
         230,
         376,
         70,
@@ -1130,7 +1209,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         ID_WARNING,
         "EDIT",
         "30",
-        edit,
+        number_edit,
         230,
         406,
         70,
@@ -1142,7 +1221,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         fonts.label,
         0,
         "STATIC",
-        "When threshold is reached",
+        "Action at this level",
         label,
         24,
         440,
@@ -1415,7 +1494,9 @@ unsafe extern "system" fn main_proc(
         WM_CTLCOLORSTATIC => {
             let hdc = wparam as HDC;
             let id = GetDlgCtrlID(lparam as HWND);
-            let color = if id == ID_PENDING as i32 {
+            let color = if IsWindowEnabled(lparam as HWND) == 0 {
+                0x0080_8080
+            } else if id == ID_PENDING as i32 {
                 0x0000_00C0
             } else if id == ID_STATUS as i32
                 || id == ID_AC as i32
@@ -1439,8 +1520,13 @@ unsafe extern "system" fn main_proc(
         }
         WM_CTLCOLORBTN => {
             let hdc = wparam as HDC;
+            let color = if IsWindowEnabled(lparam as HWND) == 0 {
+                0x0080_8080
+            } else {
+                0x0020_2020
+            };
             SetBkMode(hdc, TRANSPARENT as i32);
-            SetTextColor(hdc, 0x0020_2020);
+            SetTextColor(hdc, color);
             GetStockObject(WHITE_BRUSH) as LRESULT
         }
         WM_CTLCOLOREDIT => {
@@ -1460,40 +1546,13 @@ unsafe extern "system" fn main_proc(
             };
             draw_button(dis, app.fonts.button, normal, pressed, text_color, label)
         }
+        WM_SNAPSHOT => {
+            app.drain_snapshots();
+            0
+        }
         WM_TIMER => {
             if wparam == TIMER_ID {
-                let mut got_snapshot = false;
-                let mut notice = None;
-                while let Ok(mut snapshot) = app.rx.try_recv() {
-                    notice = snapshot.notice.take();
-                    app.snapshot = Some(snapshot);
-                    got_snapshot = true;
-                }
-                if got_snapshot {
-                    app.update_labels();
-                    let update = app.snapshot.as_ref().map(|s| {
-                        let mut tip =
-                            format!("UPS Monitor - {} ({})", s.tray.label(), s.read_state);
-                        if s.shutdown_pending {
-                            tip.push_str(" - shutdown pending");
-                        }
-                        (s.tray, tip)
-                    });
-                    if let Some((tray, tip)) = update {
-                        if app.tray_state != Some(tray) || app.tray_tip != tip {
-                            app.set_tray(tray, &tip);
-                        }
-                    }
-                }
-                if let Some(n) = notice {
-                    app.pending_notice = Some(n);
-                }
-                if !app.dialog_open {
-                    if let Some(n) = app.pending_notice.take() {
-                        app.shutting_down.store(false, Ordering::SeqCst);
-                        app.alert("UPS Monitor", &n, DialogKind::Warning);
-                    }
-                }
+                app.drain_snapshots();
             }
             0
         }
@@ -1526,6 +1585,7 @@ unsafe extern "system" fn main_proc(
                 ID_EXIT => app.exit(),
                 ID_SAVE => app.save(),
                 ID_AUTO => app.update_auto_controls(),
+                ID_START_WITH_WINDOWS => app.update_startup_controls(),
                 ID_SHUTDOWN_NOW => app.request_shutdown(),
                 ID_CANCEL_SHUTDOWN => app.cancel_shutdown(),
                 _ => {}
@@ -2012,6 +2072,32 @@ pub fn show_error(text: &str) {
             wide("UPS Monitor").as_ptr(),
             MB_OK | MB_ICONERROR,
         );
+    }
+}
+
+/// Bring the existing GUI window to the front when a second copy starts.
+pub fn activate_existing() {
+    unsafe {
+        let hwnd = FindWindowW(wide(CLASS_MAIN).as_ptr(), std::ptr::null());
+        if hwnd.is_null() {
+            return;
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        SetForegroundWindow(hwnd);
+    }
+}
+
+/// Wake the GUI thread to read a new snapshot.
+pub fn post_snapshot_ready() {
+    let hwnd = MAIN_HWND.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        unsafe {
+            PostMessageW(hwnd as HWND, WM_SNAPSHOT, 0, 0);
+        }
     }
 }
 

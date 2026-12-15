@@ -126,6 +126,8 @@ impl LinuxApp {
         cc.egui_ctx.set_style_of(egui::Theme::Light, style);
         // A hidden window still needs a first logic pass to start polling.
         cc.egui_ctx.request_repaint();
+        let wake_ctx = cc.egui_ctx.clone();
+        crate::ui::set_snapshot_wake(Box::new(move || wake_ctx.request_repaint()));
 
         let form = Form::from_config(&config);
         Self {
@@ -380,7 +382,7 @@ impl LinuxApp {
         let auto = ui.checkbox(&mut self.form.auto, "Enable automatic shutdown");
         if auto.changed()
             && self.form.auto
-            && matches!(self.form.threshold.trim(), "" | "off" | "none" | "disabled")
+            && crate::config::parse_battery_threshold(&self.form.threshold).is_err()
         {
             self.form.threshold = "20".to_string();
         }
@@ -390,13 +392,17 @@ impl LinuxApp {
                 .num_columns(2)
                 .spacing([12.0, 8.0])
                 .show(ui, |ui| {
-                    ui.label("Shut down at or below (%)");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.form.threshold).desired_width(70.0),
-                    );
+                    ui.label("Shut down when at or below");
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.form.threshold)
+                                .desired_width(70.0),
+                        );
+                        ui.label("%");
+                    });
                     ui.end_row();
 
-                    ui.label("Delay (seconds)");
+                    ui.label("Delay after level is reached (seconds)");
                     ui.add(egui::TextEdit::singleline(&mut self.form.delay).desired_width(70.0));
                     ui.end_row();
 
@@ -404,7 +410,7 @@ impl LinuxApp {
                     ui.add(egui::TextEdit::singleline(&mut self.form.warning).desired_width(70.0));
                     ui.end_row();
 
-                    ui.label("When threshold is reached");
+                    ui.label("Action at this level");
                     egui::ComboBox::from_id_salt("shutdown_mode")
                         .selected_text(if self.form.real_shutdown {
                             "Real shutdown"
@@ -482,21 +488,9 @@ impl LinuxApp {
     fn read_form(&self) -> Result<Config, String> {
         let mut config = self.config.clone();
         if self.form.auto {
-            let threshold = self.form.threshold.trim();
-            config.shutdown_threshold_percent =
-                if matches!(threshold, "" | "off" | "none" | "disabled") {
-                    None
-                } else {
-                    let value: u8 = threshold.parse().map_err(|_| {
-                        "Threshold must be a whole number from 1 to 100, or off.".to_string()
-                    })?;
-                    if !(1..=100).contains(&value) {
-                        return Err(
-                            "Threshold must be a whole number from 1 to 100, or off.".to_string()
-                        );
-                    }
-                    Some(value)
-                };
+            config.shutdown_threshold_percent = Some(crate::config::parse_battery_threshold(
+                &self.form.threshold,
+            )?);
         } else {
             config.shutdown_threshold_percent = None;
         }
@@ -526,10 +520,13 @@ impl LinuxApp {
         let startup = config.start_with_os && !self.config.start_with_os;
 
         if real {
+            let level = config.shutdown_threshold_percent.unwrap_or(0);
             self.dialog = Some(Dialog::confirm(
                 DialogKind::Danger,
                 "Enable real shutdown?",
-                "Linux will shut down when the battery reaches the threshold.\n\nContinue?",
+                format!(
+                    "Linux will shut down automatically when the battery charge is at or below {level}%.\n\nContinue?"
+                ),
                 "Continue",
                 DialogAction::Save(config),
             ));
