@@ -1,6 +1,6 @@
 [package]
 name = "ups-monitor"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "USB HID UPS monitor with a GUI and tray icon"
 repository = "https://github.com/fyzenon/universal-ups-monitor"

@@ -109,8 +109,78 @@ const ID_UPDATE_AUTO: usize = 125;
 const ID_UPDATE_CHECK: usize = 126;
 const ID_UPDATE_STATUS: usize = 127;
 const ID_UPDATE_SECTION: usize = 128;
+const ID_DEBUG_SECTION: usize = 129;
+const ID_DEBUG_LOGGING: usize = 130;
+const ID_DEBUG_NOTE: usize = 131;
+const ID_MENU: usize = 132;
+const ID_MENU_ITEM: usize = 133;
+const ID_SETTINGS_HEADING: usize = 134;
+const ID_BACK: usize = 135;
+const ID_LABEL_AC: usize = 300;
+const ID_LABEL_ON_BATTERY: usize = 301;
+const ID_LABEL_CHARGE: usize = 302;
+const ID_LABEL_RUNTIME: usize = 303;
+const ID_LABEL_INPUT: usize = 304;
+const ID_LABEL_OUTPUT: usize = 305;
+const ID_LABEL_LOAD: usize = 306;
+const ID_LABEL_UPDATED: usize = 307;
+const ID_LABEL_THRESHOLD: usize = 308;
+const ID_LABEL_DELAY: usize = 309;
+const ID_LABEL_WARNING: usize = 310;
+const ID_LABEL_MODE: usize = 311;
+const ID_NOTE_CLOSE: usize = 312;
 const ID_SHUTDOWN_NOW: usize = 2000;
 const ID_CANCEL_SHUTDOWN: usize = 2001;
+
+const MAIN_CONTROLS: &[usize] = &[
+    ID_STATUS,
+    ID_READ_STATE,
+    ID_LABEL_AC,
+    ID_AC,
+    ID_LABEL_ON_BATTERY,
+    ID_ON_BATTERY,
+    ID_LABEL_CHARGE,
+    ID_CHARGE,
+    ID_LABEL_RUNTIME,
+    ID_RUNTIME,
+    ID_LABEL_INPUT,
+    ID_INPUT,
+    ID_LABEL_OUTPUT,
+    ID_OUTPUT,
+    ID_LABEL_LOAD,
+    ID_LOAD,
+    ID_LABEL_UPDATED,
+    ID_UPDATED,
+    ID_DEVICE,
+    ID_SECTION,
+    ID_AUTO,
+    ID_LABEL_THRESHOLD,
+    ID_THRESHOLD,
+    ID_THRESHOLD_UNIT,
+    ID_LABEL_DELAY,
+    ID_DELAY,
+    ID_LABEL_WARNING,
+    ID_WARNING,
+    ID_LABEL_MODE,
+    ID_MODE,
+    ID_START_WITH_WINDOWS,
+    ID_START_MINIMIZED,
+    ID_SAVE,
+    ID_SHUTDOWN_NOW,
+    ID_NOTE_CLOSE,
+];
+
+const SETTINGS_CONTROLS: &[usize] = &[
+    ID_SETTINGS_HEADING,
+    ID_UPDATE_SECTION,
+    ID_UPDATE_AUTO,
+    ID_UPDATE_CHECK,
+    ID_UPDATE_STATUS,
+    ID_DEBUG_SECTION,
+    ID_DEBUG_LOGGING,
+    ID_DEBUG_NOTE,
+    ID_BACK,
+];
 
 const CLASS_MAIN: &str = "UpsMonitorMain";
 const CLASS_DIALOG: &str = "UpsMonitorDialog";
@@ -277,6 +347,8 @@ struct App {
     update_busy: bool,
     update_status: String,
     last_update_check: Option<Instant>,
+    show_settings: bool,
+    menu_open: bool,
 }
 
 impl App {
@@ -367,7 +439,7 @@ impl App {
         set_text(self.hwnd, ID_STATUS, &r.summary().to_string());
         set_text(self.hwnd, ID_READ_STATE, &s.read_state);
         let read_state = unsafe { GetDlgItem(self.hwnd, ID_READ_STATE as i32) };
-        if !read_state.is_null() {
+        if !read_state.is_null() && !self.show_settings {
             unsafe {
                 ShowWindow(
                     read_state,
@@ -470,11 +542,12 @@ impl App {
     }
 
     fn update_pending_controls(&self) {
-        let pending = self
-            .snapshot
-            .as_ref()
-            .map(|s| s.shutdown_pending)
-            .unwrap_or(false);
+        let pending = !self.show_settings
+            && self
+                .snapshot
+                .as_ref()
+                .map(|s| s.shutdown_pending)
+                .unwrap_or(false);
         unsafe {
             let cancel = GetDlgItem(self.hwnd, ID_CANCEL_SHUTDOWN as i32);
             if !cancel.is_null() {
@@ -490,6 +563,68 @@ impl App {
                 ShowWindow(label, if pending { SW_SHOW } else { SW_HIDE });
             }
         }
+    }
+
+    fn show_control(&self, id: usize, visible: bool) {
+        unsafe {
+            let child = GetDlgItem(self.hwnd, id as i32);
+            if !child.is_null() {
+                ShowWindow(child, if visible { SW_SHOW } else { SW_HIDE });
+            }
+        }
+    }
+
+    fn apply_view(&mut self) {
+        let settings = self.show_settings;
+        for &id in MAIN_CONTROLS {
+            self.show_control(id, !settings);
+        }
+        for &id in SETTINGS_CONTROLS {
+            self.show_control(id, settings);
+        }
+        self.show_control(ID_MENU_ITEM, false);
+        self.menu_open = false;
+        if settings {
+            self.show_control(ID_CANCEL_SHUTDOWN, false);
+            self.show_control(ID_PENDING, false);
+        } else {
+            self.update_pending_controls();
+            self.update_labels();
+        }
+        unsafe {
+            InvalidateRect(self.hwnd, std::ptr::null(), 0);
+        }
+    }
+
+    fn menu_button_clicked(&mut self) {
+        self.menu_open = !self.menu_open;
+        if self.menu_open {
+            let label = if self.show_settings {
+                "Back to Monitor"
+            } else {
+                "App Settings"
+            };
+            set_text(self.hwnd, ID_MENU_ITEM, label);
+            self.show_control(ID_MENU_ITEM, true);
+            unsafe {
+                let child = GetDlgItem(self.hwnd, ID_MENU_ITEM as i32);
+                if !child.is_null() {
+                    InvalidateRect(child, std::ptr::null(), 1);
+                }
+            }
+        } else {
+            self.show_control(ID_MENU_ITEM, false);
+        }
+    }
+
+    fn menu_item_clicked(&mut self) {
+        self.show_settings = !self.show_settings;
+        self.apply_view();
+    }
+
+    fn back_to_monitor(&mut self) {
+        self.show_settings = false;
+        self.apply_view();
     }
 
     fn load_form(&self) {
@@ -520,6 +655,7 @@ impl App {
             c.start_with_os && c.start_minimized,
         );
         set_check(self.hwnd, ID_UPDATE_AUTO, c.auto_check_updates);
+        set_check(self.hwnd, ID_DEBUG_LOGGING, c.debug_logging);
         self.update_auto_controls();
         self.update_startup_controls();
     }
@@ -543,6 +679,7 @@ impl App {
         c.start_with_os = get_check(self.hwnd, ID_START_WITH_WINDOWS);
         c.start_minimized = c.start_with_os && get_check(self.hwnd, ID_START_MINIMIZED);
         c.auto_check_updates = get_check(self.hwnd, ID_UPDATE_AUTO);
+        c.debug_logging = get_check(self.hwnd, ID_DEBUG_LOGGING);
         c.validate()?;
         Ok(c)
     }
@@ -594,6 +731,15 @@ impl App {
                 return;
             }
         };
+        if c == self.config {
+            self.load_form();
+            self.alert(
+                "Settings saved",
+                "Your settings were saved.",
+                DialogKind::Info,
+            );
+            return;
+        }
         if c.shutdown_threshold_percent.is_some() && c.enable_shutdown && !c.dry_run {
             let level = c.shutdown_threshold_percent.unwrap_or(0);
             let message = format!(
@@ -734,6 +880,26 @@ impl App {
         if enabled {
             self.last_update_check = None;
         }
+        let _ = self.tx.send(Command::SaveConfig(updated));
+    }
+
+    fn debug_logging_changed(&mut self) {
+        let enabled = get_check(self.hwnd, ID_DEBUG_LOGGING);
+        if enabled == self.config.debug_logging {
+            return;
+        }
+        let mut updated = self.config.clone();
+        updated.debug_logging = enabled;
+        if let Err(e) = Config::save(&self.config_path, &updated) {
+            set_check(self.hwnd, ID_DEBUG_LOGGING, self.config.debug_logging);
+            self.alert(
+                "Debug logging not saved",
+                &format!("Cannot write {}: {e}", self.config_path.display()),
+                DialogKind::Error,
+            );
+            return;
+        }
+        self.config = updated.clone();
         let _ = self.tx.send(Command::SaveConfig(updated));
     }
 
@@ -919,6 +1085,8 @@ pub fn run(
             update_busy: false,
             update_status: format!("Current version: {}", crate::update::CURRENT_VERSION),
             last_update_check: None,
+            show_settings: false,
+            menu_open: false,
         });
 
         let title = wide("UPS Monitor");
@@ -930,7 +1098,7 @@ pub fn run(
             100,
             100,
             600,
-            800,
+            680,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinstance,
@@ -949,6 +1117,7 @@ pub fn run(
 
         let app = &mut *app_ptr;
         create_controls(hwnd, hinstance, &app.fonts);
+        app.apply_view();
         app.load_form();
         app.update_labels();
         app.update_pending_controls();
@@ -1017,7 +1186,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         hwnd,
         hinstance,
         fonts.label,
-        0,
+        ID_LABEL_AC,
         "STATIC",
         "AC present",
         label,
@@ -1043,7 +1212,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         hwnd,
         hinstance,
         fonts.label,
-        0,
+        ID_LABEL_ON_BATTERY,
         "STATIC",
         "On battery",
         label,
@@ -1070,7 +1239,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         hwnd,
         hinstance,
         fonts.label,
-        0,
+        ID_LABEL_CHARGE,
         "STATIC",
         "Charge",
         label,
@@ -1096,7 +1265,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         hwnd,
         hinstance,
         fonts.label,
-        0,
+        ID_LABEL_RUNTIME,
         "STATIC",
         "Runtime",
         label,
@@ -1123,7 +1292,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         hwnd,
         hinstance,
         fonts.label,
-        0,
+        ID_LABEL_INPUT,
         "STATIC",
         "Input",
         label,
@@ -1149,7 +1318,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         hwnd,
         hinstance,
         fonts.label,
-        0,
+        ID_LABEL_OUTPUT,
         "STATIC",
         "Output",
         label,
@@ -1176,7 +1345,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         hwnd,
         hinstance,
         fonts.label,
-        0,
+        ID_LABEL_LOAD,
         "STATIC",
         "Load",
         label,
@@ -1202,7 +1371,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         hwnd,
         hinstance,
         fonts.label,
-        0,
+        ID_LABEL_UPDATED,
         "STATIC",
         "Updated",
         label,
@@ -1269,7 +1438,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         hwnd,
         hinstance,
         fonts.label,
-        0,
+        ID_LABEL_THRESHOLD,
         "STATIC",
         "Shut down when at or below",
         label,
@@ -1308,7 +1477,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         hwnd,
         hinstance,
         fonts.label,
-        0,
+        ID_LABEL_DELAY,
         "STATIC",
         "Delay after level (seconds)",
         label,
@@ -1334,7 +1503,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         hwnd,
         hinstance,
         fonts.label,
-        0,
+        ID_LABEL_WARNING,
         "STATIC",
         "Warning (seconds)",
         label,
@@ -1360,7 +1529,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         hwnd,
         hinstance,
         fonts.label,
-        0,
+        ID_LABEL_MODE,
         "STATIC",
         "Action at this level",
         label,
@@ -1480,7 +1649,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         hwnd,
         hinstance,
         fonts.subtitle,
-        0,
+        ID_NOTE_CLOSE,
         "STATIC",
         "Close hides this window. The tray icon stays.",
         label,
@@ -1492,13 +1661,26 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
     add_control(
         hwnd,
         hinstance,
+        fonts.status,
+        ID_SETTINGS_HEADING,
+        "STATIC",
+        "App Settings",
+        label,
+        24,
+        138,
+        400,
+        26,
+    );
+    add_control(
+        hwnd,
+        hinstance,
         fonts.value,
         ID_UPDATE_SECTION,
         "STATIC",
         "Updates",
         label,
         24,
-        638,
+        186,
         320,
         22,
     );
@@ -1511,7 +1693,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "Automatically Check For Updates",
         check,
         24,
-        670,
+        220,
         330,
         22,
     );
@@ -1524,7 +1706,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         "Check For Updates",
         button,
         406,
-        662,
+        212,
         170,
         34,
     );
@@ -1538,9 +1720,87 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
         &version_text,
         label,
         24,
-        704,
+        252,
         552,
         40,
+    );
+    add_control(
+        hwnd,
+        hinstance,
+        fonts.value,
+        ID_DEBUG_SECTION,
+        "STATIC",
+        "Debug",
+        label,
+        24,
+        324,
+        320,
+        22,
+    );
+    add_control(
+        hwnd,
+        hinstance,
+        fonts.label,
+        ID_DEBUG_LOGGING,
+        "BUTTON",
+        "Debug Logging",
+        check,
+        24,
+        356,
+        330,
+        22,
+    );
+    add_control(
+        hwnd,
+        hinstance,
+        fonts.label,
+        ID_DEBUG_NOTE,
+        "STATIC",
+        "When off, no log or status files are written while the app runs.",
+        label,
+        24,
+        382,
+        552,
+        20,
+    );
+    add_control(
+        hwnd,
+        hinstance,
+        fonts.button,
+        ID_BACK,
+        "BUTTON",
+        "Back to Monitor",
+        button,
+        24,
+        430,
+        170,
+        34,
+    );
+    add_control(
+        hwnd,
+        hinstance,
+        fonts.button,
+        ID_MENU,
+        "BUTTON",
+        "",
+        button,
+        20,
+        10,
+        34,
+        30,
+    );
+    add_control(
+        hwnd,
+        hinstance,
+        fonts.button,
+        ID_MENU_ITEM,
+        "BUTTON",
+        "App Settings",
+        hidden_button,
+        20,
+        46,
+        170,
+        32,
     );
 }
 
@@ -1626,7 +1886,7 @@ unsafe extern "system" fn main_proc(
             SetTextColor(hdc, 0x0020_2020);
             let old = SelectObject(hdc, app.fonts.title as HGDIOBJ);
             let mut r = RECT {
-                left: 24,
+                left: 66,
                 top: 10,
                 right: rect.right - 24,
                 bottom: 40,
@@ -1643,7 +1903,7 @@ unsafe extern "system" fn main_proc(
             SetTextColor(hdc, 0x0070_7070);
             let old = SelectObject(hdc, app.fonts.subtitle as HGDIOBJ);
             let mut r = RECT {
-                left: 24,
+                left: 66,
                 top: 40,
                 right: rect.right - 24,
                 bottom: 58,
@@ -1675,7 +1935,12 @@ unsafe extern "system" fn main_proc(
 
             let pen = CreatePen(PS_SOLID as i32, 1, 0x00E0_E0E0);
             let old_pen = SelectObject(hdc, pen as HGDIOBJ);
-            for y in [118, 280, 506, 622] {
+            let separators: &[i32] = if app.show_settings {
+                &[118, 304]
+            } else {
+                &[118, 280, 506]
+            };
+            for &y in separators {
                 MoveToEx(hdc, 24, y, std::ptr::null_mut());
                 LineTo(hdc, rect.right - 24, y);
             }
@@ -1703,6 +1968,8 @@ unsafe extern "system" fn main_proc(
                 || id == ID_UPDATED as i32
                 || id == ID_SECTION as i32
                 || id == ID_UPDATE_SECTION as i32
+                || id == ID_DEBUG_SECTION as i32
+                || id == ID_SETTINGS_HEADING as i32
                 || id == ID_MODE as i32
             {
                 0x0020_2020
@@ -1733,11 +2000,21 @@ unsafe extern "system" fn main_proc(
         WM_DRAWITEM => {
             let dis = &*(lparam as *const DRAWITEMSTRUCT);
             let id = dis.CtlID as usize;
+            if id == ID_MENU {
+                return draw_hamburger(dis);
+            }
+            let menu_label = if app.show_settings {
+                "Back to Monitor"
+            } else {
+                "App Settings"
+            };
             let (normal, pressed, text_color, label) = match id {
                 ID_SAVE => (0x00EB_6325, 0x00D8_4E1D, 0x00FF_FFFF, "Save settings"),
                 ID_SHUTDOWN_NOW => (0x0026_26DC, 0x001C_1CB9, 0x00FF_FFFF, "Shut down now"),
                 ID_CANCEL_SHUTDOWN => (0x00EB_E7E5, 0x00DB_D5D1, 0x0027_1811, "Cancel shutdown"),
                 ID_UPDATE_CHECK => (0x00EB_E7E5, 0x00DB_D5D1, 0x0027_1811, "Check For Updates"),
+                ID_BACK => (0x00EB_E7E5, 0x00DB_D5D1, 0x0027_1811, "Back to Monitor"),
+                ID_MENU_ITEM => (0x00EB_E7E5, 0x00DB_D5D1, 0x0027_1811, menu_label),
                 _ => return 0,
             };
             draw_button(dis, app.fonts.button, normal, pressed, text_color, label)
@@ -1788,10 +2065,14 @@ unsafe extern "system" fn main_proc(
             match id {
                 ID_OPEN => app.show_window(),
                 ID_EXIT => app.exit(),
+                ID_MENU => app.menu_button_clicked(),
+                ID_MENU_ITEM => app.menu_item_clicked(),
+                ID_BACK => app.back_to_monitor(),
                 ID_SAVE => app.save(),
                 ID_AUTO => app.update_auto_controls(),
                 ID_START_WITH_WINDOWS => app.update_startup_controls(),
                 ID_UPDATE_AUTO => app.update_auto_checkbox_changed(),
+                ID_DEBUG_LOGGING => app.debug_logging_changed(),
                 ID_SHUTDOWN_NOW => app.request_shutdown(),
                 ID_CANCEL_SHUTDOWN => app.cancel_shutdown(),
                 ID_UPDATE_CHECK => app.request_update_check(),
@@ -1851,6 +2132,50 @@ unsafe fn draw_button(
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
     SelectObject(dis.hDC, old_font);
+    1
+}
+
+fn draw_hamburger(dis: &DRAWITEMSTRUCT) -> LRESULT {
+    let disabled = dis.itemState & ODS_DISABLED != 0;
+    let selected = dis.itemState & ODS_SELECTED != 0;
+    let bg = if disabled {
+        0x00F6_F4F3
+    } else if selected {
+        0x00DB_D5D1
+    } else {
+        0x00EB_E7E5
+    };
+    let fg = if disabled { 0x00AF_A39C } else { 0x0027_1811 };
+    unsafe {
+        let brush = CreateSolidBrush(bg);
+        let pen = CreatePen(PS_SOLID as i32, 1, bg);
+        let old_brush = SelectObject(dis.hDC, brush as HGDIOBJ);
+        let old_pen = SelectObject(dis.hDC, pen as HGDIOBJ);
+        RoundRect(
+            dis.hDC,
+            dis.rcItem.left,
+            dis.rcItem.top,
+            dis.rcItem.right,
+            dis.rcItem.bottom,
+            10,
+            10,
+        );
+        let line_pen = CreatePen(PS_SOLID as i32, 2, fg);
+        let old_line = SelectObject(dis.hDC, line_pen as HGDIOBJ);
+        let left = dis.rcItem.left + 9;
+        let right = dis.rcItem.right - 9;
+        let center_y = (dis.rcItem.top + dis.rcItem.bottom) / 2;
+        for offset in [-5, 0, 5] {
+            MoveToEx(dis.hDC, left, center_y + offset, std::ptr::null_mut());
+            LineTo(dis.hDC, right, center_y + offset);
+        }
+        SelectObject(dis.hDC, old_line);
+        DeleteObject(line_pen as HGDIOBJ);
+        SelectObject(dis.hDC, old_brush);
+        SelectObject(dis.hDC, old_pen);
+        DeleteObject(brush as HGDIOBJ);
+        DeleteObject(pen as HGDIOBJ);
+    }
     1
 }
 

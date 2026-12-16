@@ -104,14 +104,16 @@ The app does not run as root.
 
 The Linux backend asks the system to schedule a shutdown. The exact mechanism
 is systemd/logind or the `shutdown` command. A normal desktop user may not
-have permission. If a real shutdown is denied, the app logs the error.
+have permission. If a real shutdown is denied, the app shows the error. Enable
+**Debug Logging** to write it to the log.
 
 Configure your distribution's polkit policy or use a small privileged helper
 if you need unattended shutdown. The app does not install a polkit rule. Do
 not run the whole GUI as root.
 
-The default is log-only mode. Test with a high threshold before you enable
-real shutdown.
+The default is log-only mode (no shutdown). Enable **Debug Logging** to write
+the decision to the log. Test with a high threshold before you enable real
+shutdown.
 
 ## Tray icon and autostart
 
@@ -145,4 +147,6 @@ your UPS before you publish it.
 - The udev rule is an example, not a universal rule.
 - The app does not install itself. It uses the network only to check GitHub
   Releases for updates and download a newer AppImage.
+- **Debug Logging** is off by default. When off, the app does not create or
+  write log or status files while it runs.
 - The AppImage build is not tested on real UPS hardware in CI.

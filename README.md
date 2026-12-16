@@ -9,7 +9,8 @@ checks are on or when you click **Check For Updates**.
 **Status: read-only by default.** Automatic shutdown requires both
 `enable_shutdown = true` and `dry_run = false`. The GUI's **Shut down now**
 button is a separate manual action. The controlled on-battery test passed on
-2026-12-14. See "Controlled test result".
+2026-12-14. See "Controlled test result". **Debug Logging** is off by default;
+when it is off, the app does not write log or status files while it runs.
 
 **Platforms:** Windows 10/11 and Linux x86_64 (X11 or Wayland). Linux is
 distributed as an AppImage. The Windows backend is hardware-tested. The Linux
@@ -267,9 +268,10 @@ API or command. It does not depend on the automatic threshold settings.
 
 **Shut down when at or below** is the battery percentage that starts automatic
 shutdown. When you enable automatic shutdown, the default is 20%. **Action at
-this level** has two choices. **Log only** writes the decision to the log and
-never shuts down. **Real shutdown** shuts down the operating system. The
-**Enable automatic shutdown** checkbox must also be on.
+this level** has two choices. **Log only** never shuts down; with **Debug
+Logging** on, it also writes the decision to the log. **Real shutdown** shuts
+down the operating system. The **Enable automatic shutdown** checkbox must
+also be on.
 
 **Start with Windows** adds a current-user Run entry when you save. Unchecking
 it removes the entry when you save. Task Manager can still enable or disable
@@ -278,6 +280,11 @@ override a Task Manager choice. **Start with Linux** writes an XDG autostart
 entry. **Start minimized to tray** starts the app with only the tray icon next
 time; click the icon to open the window. On Windows it is disabled when **Start
 with Windows** is unchecked.
+
+Click the hamburger button (three horizontal lines) in the top-left corner of
+the main window, then click **App Settings**. The App Settings view has the
+**Updates** and **Debug** sections. Click **Back to Monitor** or use the
+hamburger button to return to the main view.
 
 The **Updates** section has **Automatically Check For Updates** and **Check
 For Updates**. The checkbox saves as soon as you change it. When automatic
@@ -288,6 +295,11 @@ the update replaces the program files in the current folder, including
 replaces the running AppImage file, so its folder must be writable. User
 config, log, and status files are not changed. A pending shutdown pauses
 update checks until you cancel it.
+
+The **Debug** section has **Debug Logging**. It is off by default and saves
+as soon as you change it. When it is off, the app does not create or write
+log or status files while it runs. When it is on, the app writes `log_path`
+and `status_path`.
 
 If an automatic or manual shutdown starts, the window shows **Cancel shutdown**.
 Click it to call `AbortSystemShutdown` on Windows or `shutdown -c` on Linux.
@@ -312,7 +324,8 @@ target/release/ups-monitor.exe --test          # Windows
 ./target/release/ups-monitor --test           # Linux
 ```
 
-Headless background monitor (writes `ups-status.txt` and `ups-monitor.log`):
+Headless background monitor (writes `ups-status.txt` and `ups-monitor.log`
+only when Debug Logging is on):
 
 ```bash
 target/release/ups-monitor.exe --monitor       # Windows
@@ -335,8 +348,9 @@ the front when it exists.
 ## Configuration
 
 Copy `ups-monitor.conf.example` to `ups-monitor.conf`. All keys are optional.
-The defaults are safe: threshold off, dry run on, real shutdown off. Relative
-`log_path` and `status_path` values are resolved from the config file's folder.
+The defaults are safe: threshold off, dry run on, real shutdown off, debug
+logging off. Relative `log_path` and `status_path` values are resolved from
+the config file's folder.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -345,14 +359,15 @@ The defaults are safe: threshold off, dry run on, real shutdown off. Relative
 | `shutdown_threshold_percent` | `off` | Battery percentage at or below which automatic shutdown starts. `off` disables the threshold. |
 | `shutdown_delay_seconds` | 0 | Wait after the threshold before shutdown. 0 means no delay. |
 | `shutdown_warning_seconds` | 30 | Warning period passed to the platform shutdown operation. Linux rounds minutes up for `shutdown`. Automatic shutdown cancels if AC returns. |
-| `dry_run` | `true` | Log "would shut down" and never shut down. |
+| `dry_run` | `true` | Never shut down. When Debug Logging is on, log "would shut down". |
 | `enable_shutdown` | `false` | Explicit switch for real shutdown. Requires `dry_run = false`. |
 | `start_with_os` | `false` | Add a Windows Run entry or a Linux XDG autostart entry. The GUI sets this when you save. `start_with_windows` is accepted as a legacy alias. |
 | `start_minimized` | `false` | Start with only the tray icon. |
 | `auto_check_updates` | `true` | Check GitHub Releases for updates at startup and every 24 hours. A found update is downloaded, applied, and restarted. |
+| `debug_logging` | `false` | Write the log and status files while the app runs. When off, no log or status files are created or written. |
 | `latch_reset_seconds` | 60 | After a trigger, the latch clears only when AC returns and charge is above threshold + 5% (capped at 100%) for this long. |
-| `log_path` | `ups-monitor.log` | Appended log file. |
-| `status_path` | `ups-status.txt` | Status file, replaced each poll. |
+| `log_path` | `ups-monitor.log` | Appended log file, used when `debug_logging = true`. |
+| `status_path` | `ups-status.txt` | Status file, replaced each poll, used when `debug_logging = true`. |
 
 The GUI shows `dry_run` and `enable_shutdown` as one choice: **Log only**
 sets `dry_run = true` and `enable_shutdown = false`; **Real shutdown** sets
@@ -360,8 +375,9 @@ sets `dry_run = true` and `enable_shutdown = false`; **Real shutdown** sets
 
 ## Status file
 
-`ups-status.txt` is replaced every poll. It shows the value, the source, and
-the read state. Example:
+When **Debug Logging** is on, `ups-status.txt` is replaced every poll. It
+shows the value, the source, and the read state. When it is off (the
+default), the file is not created or written. Example:
 
 ```text
 UPS Monitor status
@@ -391,8 +407,9 @@ it says `STALE`. The monitor never prints a guessed value.
 
 ## Log file
 
-`ups-monitor.log` is appended. Each line has a local timestamp, the values,
-and the source of the AC, charge, and runtime values:
+When **Debug Logging** is on, `ups-monitor.log` is appended. Each line has a
+local timestamp, the values, and the source of the AC, charge, and runtime
+values. When it is off (the default), the file is not created or written:
 
 ```text
 2026-12-14 16:45:00.123 [INFO] device="ST Series" ac=present on_battery=no charge=100% runtime=1250s input=123V output=123V load=30% summary=ONLINE | ac_src=HID report 0x22, page 0x85 usage 0xD0, link collection 2 charge_src=HID report 0x20, page 0x85 usage 0x66, link collection 1 runtime_src=HID report 0x21, page 0x85 usage 0x68, link collection 1
@@ -437,7 +454,7 @@ when it is large.
 - [ ] Real shutdown: only after all of the above. Use a high threshold and a warning period for the first test.
 - [ ] To cancel a pending shutdown, click **Cancel shutdown** in the GUI, or
       run `shutdown /a` on Windows or `shutdown -c` on Linux.
-- [ ] Keep the log and status file on a local disk.
+- [ ] Keep any log and status file on a local disk.
 - [ ] Do not run as administrator unless real shutdown needs it.
 - [ ] Check the UPS battery health before relying on runtime.
 
@@ -470,9 +487,11 @@ when it is large.
 - Real shutdown on Windows: `InitiateSystemShutdownExW` needs
   `SeShutdownPrivilege`. On the test PC this privilege is present but disabled;
   the app enables it at shutdown time. If it is not assigned, run elevated.
-  The app logs the error and does not retry in a loop.
+  The app shows the error, writes it to the log when **Debug Logging** is on,
+  and does not retry in a loop.
 - Real shutdown on Linux: the system `shutdown` command needs root or a polkit
-  policy that permits the user. The app logs the error and does not retry.
+  policy that permits the user. The app shows the error, writes it to the log
+  when **Debug Logging** is on, and does not retry.
 - Cancel shutdown: `AbortSystemShutdownW` on Windows, `shutdown -c` on Linux;
   both need the same permission as shutdown.
 
@@ -502,7 +521,8 @@ when it is large.
   guess.
 - The app does not control the UPS beeper or any UPS settings.
 - The latch is in memory. A restart clears it.
-- The log has no rotation.
+- The log has no rotation. The log and status files are written only when
+  **Debug Logging** is on.
 - The app runs one monitor instance at a time for each user. A second launch
   exits. The GUI has no installer. **Start with OS** uses the current-user Run
   key on Windows or an XDG autostart entry on Linux; it needs no administrator

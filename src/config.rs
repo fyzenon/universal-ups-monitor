@@ -12,6 +12,7 @@ pub struct Config {
     pub start_with_os: bool,
     pub start_minimized: bool,
     pub auto_check_updates: bool,
+    pub debug_logging: bool,
     pub latch_reset_seconds: u64,
     pub log_path: PathBuf,
     pub status_path: PathBuf,
@@ -30,6 +31,7 @@ impl Default for Config {
             start_with_os: false,
             start_minimized: false,
             auto_check_updates: true,
+            debug_logging: false,
             latch_reset_seconds: 60,
             log_path: PathBuf::from("ups-monitor.log"),
             status_path: PathBuf::from("ups-status.txt"),
@@ -88,6 +90,7 @@ impl Config {
                 }
                 "start_minimized" => cfg.start_minimized = parse_bool(value, key, idx)?,
                 "auto_check_updates" => cfg.auto_check_updates = parse_bool(value, key, idx)?,
+                "debug_logging" => cfg.debug_logging = parse_bool(value, key, idx)?,
                 "latch_reset_seconds" => {
                     cfg.latch_reset_seconds = parse_u64(value, key, idx)?
                 }
@@ -116,6 +119,7 @@ impl Config {
              start_with_os = {}\n\
              start_minimized = {}\n\
              auto_check_updates = {}\n\
+             debug_logging = {}\n\
              latch_reset_seconds = {}\n\
              log_path = {}\n\
              status_path = {}\n",
@@ -131,6 +135,7 @@ impl Config {
             c.start_with_os,
             c.start_minimized,
             c.auto_check_updates,
+            c.debug_logging,
             c.latch_reset_seconds,
             c.log_path.display(),
             c.status_path.display(),

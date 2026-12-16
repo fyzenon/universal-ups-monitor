@@ -53,11 +53,13 @@ The command-line modes work the same way:
 When the app runs from an AppImage, the autostart entry uses the `APPIMAGE`
 path, not the temporary mount path.
 
-The **Updates** section checks GitHub Releases. Automatic checks are on by
-default and run at startup and every 24 hours. When a newer release is found,
-the app downloads the new AppImage, replaces the running AppImage after exit,
-and starts it again. The AppImage folder must be writable. A pending shutdown
-pauses update checks until you cancel it.
+Click the hamburger button in the top-left corner and choose **App Settings**
+to open the **Updates** and **Debug** sections. **Back to Monitor** returns to
+the main view. The **Updates** section checks GitHub Releases. Automatic checks
+are on by default and run at startup and every 24 hours. When a newer release
+is found, the app downloads the new AppImage, replaces the running AppImage
+after exit, and starts it again. The AppImage folder must be writable. A
+pending shutdown pauses update checks until you cancel it.
 
 ## HID permissions
 
@@ -115,9 +117,10 @@ may not be found. The monitor never substitutes a guessed value.
 
 ## Shutdown
 
-The default is log-only mode. To enable a real shutdown, turn on automatic
-shutdown, choose **Real shutdown**, and save. The **Shut down now** button is a
-separate manual action and always asks for confirmation.
+The default is log-only mode (no shutdown). Enable **Debug Logging** to record
+the decision in the log. To enable a real shutdown, turn on automatic shutdown,
+choose **Real shutdown**, and save. The **Shut down now** button is a separate
+manual action and always asks for confirmation.
 
 The backend runs the system `shutdown` command:
 
@@ -130,7 +133,8 @@ The backend runs the system `shutdown` command:
 A normal desktop session may ask for permission through polkit. A headless
 session needs root or a polkit rule that permits the user. The app does not
 install a polkit rule and does not run the GUI as root. If the command is
-denied, the app writes the error to the log and does not retry in a loop.
+denied, the app shows the error, writes it to the log when **Debug Logging**
+is on, and does not retry in a loop.
 
 The `shutdown` command must be present in one of the usual system paths or on
 `PATH`. Most distributions provide it through systemd, sysvinit, or another
@@ -204,7 +208,10 @@ hardware in this repository yet.
 - [ ] Tray menu has **Open GUI** and **Exit Monitor**.
 - [ ] Tray colors: red with no UPS, yellow with automatic shutdown off, green
       with it armed.
-- [ ] Log-only mode writes one decision and does not shut down.
+- [ ] Debug Logging is off by default, and no log or status file is created
+      while the app runs.
+- [ ] Log-only mode writes one decision when Debug Logging is on and does not
+      shut down.
 - [ ] Real shutdown waits for the warning and shuts down.
 - [ ] Cancel stops a pending shutdown.
 - [ ] **Start with Linux** writes the autostart entry; the next login starts

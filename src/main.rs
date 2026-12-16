@@ -113,10 +113,15 @@ fn real_main() -> Result<(), String> {
     }
 
     if mode != Mode::Gui {
-        println!("ups-monitor 0.2.0");
+        println!("ups-monitor 0.2.1");
         println!("Mode: {mode:?}");
-        println!("Log: {}", config.log_path.display());
-        println!("Status: {}", config.status_path.display());
+        if config.debug_logging {
+            println!("Debug logging: on");
+            println!("Log: {}", config.log_path.display());
+            println!("Status: {}", config.status_path.display());
+        } else {
+            println!("Debug logging: off (no log or status files are written)");
+        }
         println!(
             "Poll: {} s, stale after {} s",
             config.poll_interval_seconds, config.stale_after_seconds
@@ -189,7 +194,7 @@ fn real_main() -> Result<(), String> {
 
 fn print_usage() {
     println!(
-        "ups-monitor 0.2.0 - USB HID UPS monitor
+        "ups-monitor 0.2.1 - USB HID UPS monitor
 
 Usage:
   ups-monitor [--config PATH] [--test | --once | --monitor] [--interval SECONDS] [--log PATH] [--status PATH]
@@ -198,15 +203,15 @@ Modes:
   (default)   GUI window and tray icon
   --gui       same as the default
   --tray      same as the default
-  --monitor   headless background monitor; writes status and log files
+  --monitor   headless background monitor; writes status and log files when debug logging is on
   --test      print readings every interval (read-only test)
   --once      print one reading and exit
 
 Options:
   --config PATH   config file (default: ups-monitor.conf if present)
   --interval N    poll interval in seconds (overrides config)
-  --log PATH      log file (overrides config)
-  --status PATH   status file (overrides config)
+  --log PATH      log file path, used when debug logging is on (overrides config)
+  --status PATH   status file path, used when debug logging is on (overrides config)
   -h, --help      show this help
 
 Real shutdown is off by default. Set enable_shutdown = true and dry_run = false

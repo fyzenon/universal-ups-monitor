@@ -1,3 +1,4 @@
+use std::fs;
 use std::time::{Duration, SystemTime};
 
 use ups_monitor::config::{parse_battery_threshold, Config};
@@ -5,7 +6,7 @@ use ups_monitor::model::{
     validate_bool, validate_charge, validate_load, validate_runtime, validate_voltage, DeviceInfo,
     Field, Reading,
 };
-use ups_monitor::monitor::{evaluate, Decision, State};
+use ups_monitor::monitor::{evaluate, run, Decision, Mode, State};
 
 fn device() -> DeviceInfo {
     DeviceInfo {
@@ -320,6 +321,7 @@ fn config_defaults() {
     assert!(!c.start_with_os);
     assert!(!c.start_minimized);
     assert!(c.auto_check_updates);
+    assert!(!c.debug_logging);
 }
 
 #[test]
@@ -334,6 +336,7 @@ enable_shutdown = true
 start_with_os = true
 start_minimized = true
 auto_check_updates = false
+debug_logging = true
 latch_reset_seconds = 90
 log_path = a.log
 status_path = a.txt
@@ -349,6 +352,7 @@ status_path = a.txt
     assert!(c.start_with_os);
     assert!(c.start_minimized);
     assert!(!c.auto_check_updates);
+    assert!(c.debug_logging);
     assert_eq!(c.latch_reset_seconds, 90);
     assert_eq!(c.log_path.to_str(), Some("a.log"));
     assert_eq!(c.status_path.to_str(), Some("a.txt"));
@@ -374,6 +378,51 @@ fn config_rejects_unknown_key() {
 #[test]
 fn config_rejects_bad_threshold() {
     assert!(Config::from_str("shutdown_threshold_percent = 101\n").is_err());
+}
+
+#[test]
+fn debug_logging_off_writes_no_files() {
+    let dir = std::env::temp_dir().join(format!(
+        "ups-monitor-debug-off-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let config = Config {
+        debug_logging: false,
+        log_path: dir.join("ups-monitor.log"),
+        status_path: dir.join("ups-status.txt"),
+        ..Config::default()
+    };
+    run(config, Mode::Once).unwrap();
+    let names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(names.is_empty(), "unexpected files: {names:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn debug_logging_on_writes_log_and_status() {
+    let dir = std::env::temp_dir().join(format!(
+        "ups-monitor-debug-on-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("ups-monitor.log");
+    let status_path = dir.join("ups-status.txt");
+    let config = Config {
+        debug_logging: true,
+        log_path: log_path.clone(),
+        status_path: status_path.clone(),
+        ..Config::default()
+    };
+    run(config, Mode::Once).unwrap();
+    assert!(log_path.is_file());
+    assert!(status_path.is_file());
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

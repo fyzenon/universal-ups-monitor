@@ -195,7 +195,7 @@ pub fn run(config: Config, mode: Mode) -> Result<(), String> {
 
 pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), String> {
     let mut config = config;
-    let mut logger = Logger::new(&config.log_path)
+    let mut logger = Logger::new(&config.log_path, config.debug_logging)
         .map_err(|e| format!("cannot open log {}: {e}", config.log_path.display()))?;
     let mut state = State::default();
     let mut device: Option<HidDevice> = None;
@@ -238,19 +238,26 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
                 };
                 processed_command = true;
                 match command {
-                    crate::ui::Command::SaveConfig(new_config) => {
+                    crate::ui::Command::SaveConfig(mut new_config) => {
+                        if new_config.debug_logging != config.debug_logging {
+                            if let Err(e) = logger.set_enabled(new_config.debug_logging) {
+                                new_config.debug_logging = false;
+                                notice = Some(format!("Could not enable debug logging: {e}"));
+                            }
+                        }
+                        config = new_config;
                         logger.log(
                             "INFO",
                             &format!(
-                                "settings saved: threshold={:?} delay={}s warning={}s dry_run={} enable_shutdown={}",
-                                new_config.shutdown_threshold_percent,
-                                new_config.shutdown_delay_seconds,
-                                new_config.shutdown_warning_seconds,
-                                new_config.dry_run,
-                                new_config.enable_shutdown
+                                "settings saved: threshold={:?} delay={}s warning={}s dry_run={} enable_shutdown={} debug_logging={}",
+                                config.shutdown_threshold_percent,
+                                config.shutdown_delay_seconds,
+                                config.shutdown_warning_seconds,
+                                config.dry_run,
+                                config.enable_shutdown,
+                                config.debug_logging
                             ),
                         );
-                        config = new_config;
                     }
                     crate::ui::Command::ShutdownNow => {
                         logger.log("WARN", "manual shutdown requested from the GUI");
@@ -265,7 +272,10 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
                                 state.auto_shutdown_pending = false;
                                 logger.log("WARN", "shutdown request accepted");
                             }
-                            Err(e) => logger.log("ERROR", &format!("shutdown failed: {e}")),
+                            Err(e) => {
+                                logger.log("ERROR", &format!("shutdown failed: {e}"));
+                                notice = Some(format!("Could not shut down: {e}"));
+                            }
                         }
                         if result.is_ok() {
                             crate::ui::post_shutdown_done();
@@ -397,24 +407,29 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
             }
         };
 
-        let line = render_log_line(&reading);
-        // In GUI mode, log only when something changed so the log stays small.
-        if mode != Mode::Gui || line != last_printed {
-            logger.log("INFO", &line);
-            last_printed = line.clone();
-        }
         if mode == Mode::Test || mode == Mode::Once {
+            let line = render_log_line(&reading);
             println!("{} {}", now_string(false), line);
+            logger.log("INFO", &line);
+        } else if logger.is_enabled() {
+            let line = render_log_line(&reading);
+            // In GUI mode, log only when something changed so the log stays small.
+            if mode != Mode::Gui || line != last_printed {
+                logger.log("INFO", &line);
+                last_printed = line.clone();
+            }
         }
 
         let decision = evaluate(&config, &mut state, &reading, now);
 
-        let status = render_status(&config, &state, &reading, &read_state);
-        if let Err(e) = write_status(&config.status_path, &status) {
-            logger.log(
-                "WARN",
-                &format!("cannot write status {}: {e}", config.status_path.display()),
-            );
+        if config.debug_logging && logger.is_enabled() {
+            let status = render_status(&config, &state, &reading, &read_state);
+            if let Err(e) = write_status(&config.status_path, &status) {
+                logger.log(
+                    "WARN",
+                    &format!("cannot write status {}: {e}", config.status_path.display()),
+                );
+            }
         }
 
         let summary = reading.summary();
@@ -444,7 +459,10 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
                         state.auto_shutdown_pending = true;
                         logger.log("WARN", "shutdown request accepted");
                     }
-                    Err(e) => logger.log("ERROR", &format!("shutdown failed: {e}")),
+                    Err(e) => {
+                        logger.log("ERROR", &format!("shutdown failed: {e}"));
+                        notice = Some(format!("Could not shut down: {e}"));
+                    }
                 }
             }
             Decision::CancelAutoShutdown { reason } => {

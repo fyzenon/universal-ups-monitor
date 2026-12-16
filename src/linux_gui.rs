@@ -57,8 +57,8 @@ pub fn run(
         viewport: egui::ViewportBuilder::default()
             .with_title("UPS Monitor")
             .with_app_id("ups-monitor")
-            .with_inner_size([600.0, 780.0])
-            .with_min_inner_size([520.0, 620.0])
+            .with_inner_size([600.0, 680.0])
+            .with_min_inner_size([520.0, 560.0])
             .with_visible(!initial_hidden),
         renderer: eframe::Renderer::Glow,
         centered: true,
@@ -105,6 +105,8 @@ struct LinuxApp {
     update_busy: bool,
     update_status: String,
     last_update_check: Option<Instant>,
+    show_settings: bool,
+    menu_open: bool,
 }
 
 impl LinuxApp {
@@ -154,6 +156,8 @@ impl LinuxApp {
             update_busy: false,
             update_status: format!("Current version: {}", crate::update::CURRENT_VERSION),
             last_update_check: None,
+            show_settings: false,
+            menu_open: false,
         }
     }
 
@@ -198,7 +202,7 @@ impl LinuxApp {
                 self.shutdown_requested = false;
                 self.dialog = Some(Dialog::error(
                     "Shutdown failed",
-                    "The shutdown request failed. See the log for details.",
+                    "The shutdown request failed.",
                 ));
             }
         }
@@ -264,13 +268,16 @@ impl LinuxApp {
 
     fn main_ui(&mut self, ui: &mut egui::Ui) {
         self.header_ui(ui);
-        self.readings_ui(ui);
-        self.settings_ui(ui);
-        self.updates_ui(ui);
+        if self.show_settings {
+            self.app_settings_ui(ui);
+        } else {
+            self.readings_ui(ui);
+            self.settings_ui(ui);
+        }
         self.footer_ui(ui);
     }
 
-    fn header_ui(&self, ui: &mut egui::Ui) {
+    fn header_ui(&mut self, ui: &mut egui::Ui) {
         let product = self
             .snapshot
             .as_ref()
@@ -278,8 +285,37 @@ impl LinuxApp {
             .unwrap_or_else(|| "Waiting for UPS".to_string());
 
         ui.add_space(2.0);
-        ui.heading(egui::RichText::new("UPS Monitor").size(28.0).strong());
-        ui.add(egui::Label::new(egui::RichText::new(product).size(13.0).color(MUTED)).wrap());
+        let mut toggle_menu = false;
+        let mut toggle_view = false;
+        ui.horizontal(|ui| {
+            if hamburger_button(ui, self.menu_open).clicked() {
+                toggle_menu = true;
+            }
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.heading(egui::RichText::new("UPS Monitor").size(28.0).strong());
+                ui.add(
+                    egui::Label::new(egui::RichText::new(product).size(13.0).color(MUTED)).wrap(),
+                );
+            });
+        });
+        if toggle_menu {
+            self.menu_open = !self.menu_open;
+        }
+        if self.menu_open {
+            let label = if self.show_settings {
+                "Back to Monitor"
+            } else {
+                "App Settings"
+            };
+            if ui.button(label).clicked() {
+                toggle_view = true;
+            }
+        }
+        if toggle_view {
+            self.show_settings = !self.show_settings;
+            self.menu_open = false;
+        }
         ui.add_space(8.0);
 
         if let Some(snapshot) = &self.snapshot {
@@ -483,6 +519,19 @@ impl LinuxApp {
         ui.add_space(8.0);
     }
 
+    fn app_settings_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(2.0);
+        ui.heading(egui::RichText::new("App Settings").size(22.0));
+        self.updates_ui(ui);
+        self.debug_ui(ui);
+        ui.add_space(4.0);
+        if ui.button("Back to Monitor").clicked() {
+            self.show_settings = false;
+            self.menu_open = false;
+        }
+        ui.add_space(8.0);
+    }
+
     fn updates_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_space(2.0);
         ui.separator();
@@ -512,6 +561,45 @@ impl LinuxApp {
             .wrap(),
         );
         ui.add_space(8.0);
+    }
+
+    fn debug_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(2.0);
+        ui.separator();
+        ui.add_space(2.0);
+        ui.heading(egui::RichText::new("Debug").size(17.0));
+        let response = ui.checkbox(&mut self.form.debug_logging, "Debug Logging");
+        if response.changed() {
+            self.persist_debug_logging();
+        }
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new("When off, no log or status files are written while the app runs.")
+                    .size(12.0)
+                    .color(MUTED),
+            )
+            .wrap(),
+        );
+        ui.add_space(8.0);
+    }
+
+    fn persist_debug_logging(&mut self) {
+        let enabled = self.form.debug_logging;
+        if enabled == self.config.debug_logging {
+            return;
+        }
+        let mut updated = self.config.clone();
+        updated.debug_logging = enabled;
+        if let Err(e) = Config::save(&self.config_path, &updated) {
+            self.form.debug_logging = self.config.debug_logging;
+            self.dialog = Some(Dialog::error(
+                "Debug logging not saved",
+                format!("Cannot write {}: {e}", self.config_path.display()),
+            ));
+            return;
+        }
+        self.config = updated.clone();
+        let _ = self.tx.send(Command::SaveConfig(updated));
     }
 
     fn persist_auto_check(&mut self) {
@@ -634,6 +722,7 @@ impl LinuxApp {
         config.start_with_os = self.form.start_with_os;
         config.start_minimized = self.form.start_minimized;
         config.auto_check_updates = self.form.auto_check_updates;
+        config.debug_logging = self.form.debug_logging;
         config.validate()?;
         Ok(config)
     }
@@ -646,6 +735,12 @@ impl LinuxApp {
                 return;
             }
         };
+
+        if config == self.config {
+            self.form = Form::from_config(&config);
+            self.dialog = Some(Dialog::info("Settings saved", "Your settings were saved."));
+            return;
+        }
 
         let real = config.shutdown_threshold_percent.is_some()
             && config.enable_shutdown
@@ -685,8 +780,11 @@ impl LinuxApp {
             return;
         }
 
-        let startup_error =
-            crate::startup::set_enabled(config.start_with_os, &self.config_path).err();
+        let startup_error = if config.start_with_os != self.config.start_with_os {
+            crate::startup::set_enabled(config.start_with_os, &self.config_path).err()
+        } else {
+            None
+        };
         let previous_auto_check = self.config.auto_check_updates;
         self.config = config.clone();
         if config.auto_check_updates && !previous_auto_check {
@@ -821,6 +919,7 @@ struct Form {
     start_with_os: bool,
     start_minimized: bool,
     auto_check_updates: bool,
+    debug_logging: bool,
 }
 
 impl Form {
@@ -837,6 +936,7 @@ impl Form {
             start_with_os: config.start_with_os,
             start_minimized: config.start_minimized,
             auto_check_updates: config.auto_check_updates,
+            debug_logging: config.debug_logging,
         }
     }
 }
@@ -972,6 +1072,33 @@ impl Tray for LinuxTray {
     fn activate(&mut self, _x: i32, _y: i32) {
         let _ = self.actions.send(TrayAction::Open);
     }
+}
+
+fn hamburger_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(34.0, 30.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let bg = if response.is_pointer_button_down_on() || open {
+            egui::Color32::from_rgb(219, 213, 209)
+        } else if response.hovered() {
+            egui::Color32::from_rgb(235, 231, 229)
+        } else {
+            egui::Color32::from_rgb(245, 242, 240)
+        };
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(8), bg);
+        let center = rect.center();
+        let stroke = egui::Stroke::new(2.0, egui::Color32::from_rgb(39, 24, 17));
+        for offset in [-5.0_f32, 0.0, 5.0] {
+            ui.painter().line_segment(
+                [
+                    egui::pos2(rect.left() + 9.0, center.y + offset),
+                    egui::pos2(rect.right() - 9.0, center.y + offset),
+                ],
+                stroke,
+            );
+        }
+    }
+    response.on_hover_text("Menu")
 }
 
 fn tray_icon(state: TrayState) -> Icon {

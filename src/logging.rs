@@ -86,30 +86,53 @@ pub fn now_string(millis: bool) -> String {
 }
 
 pub struct Logger {
-    file: File,
+    file: Option<File>,
     path: PathBuf,
 }
 
 impl Logger {
-    pub fn new(path: &Path) -> std::io::Result<Self> {
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
-        Ok(Self {
-            file,
+    /// Open the log only when debug logging is enabled. A disabled logger
+    /// never creates or writes a file.
+    pub fn new(path: &Path, enabled: bool) -> std::io::Result<Self> {
+        let mut logger = Self {
+            file: None,
             path: path.to_path_buf(),
-        })
+        };
+        if enabled {
+            logger.set_enabled(true)?;
+        }
+        Ok(logger)
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    pub fn is_enabled(&self) -> bool {
+        self.file.is_some()
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) -> std::io::Result<()> {
+        if !enabled {
+            self.file = None;
+            return Ok(());
+        }
+        if self.file.is_none() {
+            let file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)?;
+            self.file = Some(file);
+        }
+        Ok(())
+    }
+
     pub fn log(&mut self, level: &str, message: &str) {
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
         let line = format!("{} [{}] {}\n", now_string(true), level, message);
-        if let Err(e) = self
-            .file
-            .write_all(line.as_bytes())
-            .and_then(|_| self.file.flush())
-        {
+        if let Err(e) = file.write_all(line.as_bytes()).and_then(|_| file.flush()) {
             eprintln!(
                 "ups-monitor: cannot write log {}: {e}",
                 self.path.display()
@@ -135,5 +158,33 @@ mod tests {
         };
         assert_eq!(format_local(&time, true), "2026-01-02 03:04:05.006");
         assert_eq!(format_local(&time, false), "2026-01-02 03:04:05");
+    }
+
+    #[test]
+    fn disabled_logger_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!(
+            "ups-monitor-logger-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ups-monitor.log");
+
+        let mut logger = Logger::new(&path, false).unwrap();
+        assert!(!logger.is_enabled());
+        logger.log("INFO", "hidden line");
+        assert!(!path.exists());
+
+        logger.set_enabled(true).unwrap();
+        logger.log("INFO", "first line");
+        let after_on = std::fs::read_to_string(&path).unwrap();
+        assert!(after_on.contains("first line"));
+
+        logger.set_enabled(false).unwrap();
+        logger.log("INFO", "hidden again");
+        let after_off = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after_on, after_off);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

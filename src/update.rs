@@ -8,7 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(any(windows, test))]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -79,20 +81,13 @@ impl UpdateHandle {
 }
 
 pub fn check_latest() -> Result<Option<ReleaseInfo>, String> {
-    let tmp = unique_temp_path("release", "json");
-    let result = (|| {
-        download_to_file(RELEASES_LATEST_URL, &tmp)?;
-        let text = fs::read_to_string(&tmp)
-            .map_err(|e| format!("cannot read the update list: {e}"))?;
-        let info = parse_release_json(&text)?;
-        Ok(if is_newer(&info.version, CURRENT_VERSION) {
-            Some(info)
-        } else {
-            None
-        })
-    })();
-    let _ = fs::remove_file(&tmp);
-    result
+    let text = download_to_string(RELEASES_LATEST_URL)?;
+    let info = parse_release_json(&text)?;
+    Ok(if is_newer(&info.version, CURRENT_VERSION) {
+        Some(info)
+    } else {
+        None
+    })
 }
 
 fn parse_release_json(json: &str) -> Result<ReleaseInfo, String> {
@@ -222,6 +217,7 @@ fn find_asset_url(json: &str, asset_name: &str) -> Option<String> {
     None
 }
 
+#[cfg(test)]
 fn unique_temp_path(prefix: &str, extension: &str) -> PathBuf {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -263,6 +259,19 @@ impl PreparedUpdate {
     fn launch(self) -> Result<(), String> {
         launch_helper(&self.helper)
     }
+}
+
+#[cfg(windows)]
+fn download_to_string(url: &str) -> Result<String, String> {
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; \
+         try {{ [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 }} catch {{}}; \
+         $r = Invoke-WebRequest -UseBasicParsing -UserAgent 'ups-monitor' \
+         -Headers @{{ 'Accept' = 'application/vnd.github+json' }} -Uri {} -TimeoutSec 120; \
+         [Console]::Out.Write($r.Content)",
+        ps_quote(url)
+    );
+    run_powershell(&script)
 }
 
 #[cfg(windows)]
@@ -527,6 +536,56 @@ fn launch_helper(helper: &Path) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("cannot start the update helper: {e}"))
+}
+
+#[cfg(target_os = "linux")]
+fn download_to_string(url: &str) -> Result<String, String> {
+    let user_agent = format!("ups-monitor/{CURRENT_VERSION}");
+    let curl = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "120",
+            "-A",
+            user_agent.as_str(),
+            "-H",
+            "Accept: application/vnd.github+json",
+        ])
+        .arg(url)
+        .output();
+    match curl {
+        Ok(output) if output.status.success() => {
+            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        }
+        Ok(output) => return Err(format!("download failed: {}", short_error(&output.stderr))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot run curl: {e}")),
+    }
+
+    let wget = Command::new("wget")
+        .args([
+            "-q",
+            "-T",
+            "120",
+            "--user-agent",
+            user_agent.as_str(),
+            "--header",
+            "Accept: application/vnd.github+json",
+            "-O",
+            "-",
+        ])
+        .arg(url)
+        .output();
+    match wget {
+        Ok(output) if output.status.success() => {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+        Ok(output) => Err(format!("download failed: {}", short_error(&output.stderr))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err("curl and wget were not found. Install one to use automatic updates.".to_string())
+        }
+        Err(e) => Err(format!("cannot run wget: {e}")),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -900,13 +959,10 @@ mod tests {
     #[test]
     #[ignore]
     fn live_github_check() {
-        let tmp = unique_temp_path("live", "json");
-        download_to_file(RELEASES_LATEST_URL, &tmp).unwrap();
-        let text = fs::read_to_string(&tmp).unwrap();
+        let text = download_to_string(RELEASES_LATEST_URL).unwrap();
         let info = parse_release_json(&text).unwrap();
         println!("latest={} url={}", info.version, info.download_url);
         assert!(!info.version.is_empty());
-        let _ = fs::remove_file(&tmp);
         let asset = unique_temp_path(
             "liveasset",
             if cfg!(windows) { "zip" } else { "AppImage" },
