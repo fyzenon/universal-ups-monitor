@@ -54,8 +54,11 @@ When the app runs from an AppImage, the autostart entry uses the `APPIMAGE`
 path, not the temporary mount path.
 
 Click the hamburger button in the top-left corner and choose **App Settings**
-to open the **Updates** and **Debug** sections. **Back to Monitor** returns to
-the main view. The **Updates** section checks GitHub Releases. Automatic checks
+to open the **Appearance**, **Updates**, and **Debug** sections. **Appearance**
+sets the theme to **Light**, **Dark**, or **System**. **Back to Monitor**
+returns to the main view. Right-click the tray icon and choose **Check For
+Updates** to open the Updates section and check at once. The **Updates**
+section checks GitHub Releases. Automatic checks
 are on by default and run at startup and every 24 hours. When a newer release
 is found, the app downloads the new AppImage, replaces the running AppImage
 after exit, and starts it again. The AppImage folder must be writable. A

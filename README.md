@@ -250,7 +250,9 @@ target/release/ups-monitor.exe
 The window shows the UPS readings and the shutdown settings. Confirmation
 dialogs are part of the app, not separate message boxes. Closing the window
 hides it; the tray or taskbar icon stays. Click the icon to open the window
-again. Right-click the icon for **Open GUI** and **Exit Monitor**.
+again. Right-click the icon for **Open GUI**, **Check For Updates**, and
+**Exit Monitor**. **Check For Updates** opens App Settings and checks for
+updates.
 
 The tray icon color shows the state:
 
@@ -283,8 +285,10 @@ with Windows** is unchecked.
 
 Click the hamburger button (three horizontal lines) in the top-left corner of
 the main window, then click **App Settings**. The App Settings view has the
-**Updates** and **Debug** sections. Click **Back to Monitor** or use the
-hamburger button to return to the main view.
+**Appearance**, **Updates**, and **Debug** sections. **Appearance** sets the
+theme to **Light**, **Dark**, or **System**. **System** follows the Windows or
+Linux desktop preference. Theme changes apply at once and are saved. Click
+**Back to Monitor** or use the hamburger button to return to the main view.
 
 The **Updates** section has **Automatically Check For Updates** and **Check
 For Updates**. The checkbox saves as soon as you change it. When automatic
@@ -365,6 +369,7 @@ the config file's folder.
 | `start_minimized` | `false` | Start with only the tray icon. |
 | `auto_check_updates` | `true` | Check GitHub Releases for updates at startup and every 24 hours. A found update is downloaded, applied, and restarted. |
 | `debug_logging` | `false` | Write the log and status files while the app runs. When off, no log or status files are created or written. |
+| `theme` | `system` | App appearance: `light`, `dark`, or `system` (follow the desktop preference). |
 | `latch_reset_seconds` | 60 | After a trigger, the latch clears only when AC returns and charge is above threshold + 5% (capped at 100%) for this long. |
 | `log_path` | `ups-monitor.log` | Appended log file, used when `debug_logging = true`. |
 | `status_path` | `ups-status.txt` | Status file, replaced each poll, used when `debug_logging = true`. |

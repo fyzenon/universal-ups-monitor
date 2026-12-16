@@ -1,7 +1,7 @@
 use std::fs;
 use std::time::{Duration, SystemTime};
 
-use ups_monitor::config::{parse_battery_threshold, Config};
+use ups_monitor::config::{parse_battery_threshold, AppTheme, Config};
 use ups_monitor::model::{
     validate_bool, validate_charge, validate_load, validate_runtime, validate_voltage, DeviceInfo,
     Field, Reading,
@@ -322,6 +322,7 @@ fn config_defaults() {
     assert!(!c.start_minimized);
     assert!(c.auto_check_updates);
     assert!(!c.debug_logging);
+    assert_eq!(c.theme, AppTheme::System);
 }
 
 #[test]
@@ -337,6 +338,7 @@ start_with_os = true
 start_minimized = true
 auto_check_updates = false
 debug_logging = true
+theme = dark
 latch_reset_seconds = 90
 log_path = a.log
 status_path = a.txt
@@ -353,6 +355,7 @@ status_path = a.txt
     assert!(c.start_minimized);
     assert!(!c.auto_check_updates);
     assert!(c.debug_logging);
+    assert_eq!(c.theme, AppTheme::Dark);
     assert_eq!(c.latch_reset_seconds, 90);
     assert_eq!(c.log_path.to_str(), Some("a.log"));
     assert_eq!(c.status_path.to_str(), Some("a.txt"));
@@ -368,6 +371,31 @@ fn config_accepts_legacy_start_with_windows() {
 fn config_threshold_off() {
     let c = Config::from_str("shutdown_threshold_percent = off\n").unwrap();
     assert_eq!(c.shutdown_threshold_percent, None);
+}
+
+#[test]
+fn config_theme_parses_and_round_trips() {
+    assert_eq!(
+        Config::from_str("theme = light\n").unwrap().theme,
+        AppTheme::Light
+    );
+    assert_eq!(
+        Config::from_str("theme = System\n").unwrap().theme,
+        AppTheme::System
+    );
+    assert!(Config::from_str("theme = blue\n").is_err());
+    let dir = std::env::temp_dir().join(format!(
+        "ups-monitor-theme-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ups-monitor.conf");
+    let mut c = Config::default();
+    c.theme = AppTheme::Dark;
+    Config::save(&path, &c).unwrap();
+    assert_eq!(Config::from_file(&path).unwrap().theme, AppTheme::Dark);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

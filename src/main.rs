@@ -113,7 +113,7 @@ fn real_main() -> Result<(), String> {
     }
 
     if mode != Mode::Gui {
-        println!("ups-monitor 0.2.1");
+        println!("ups-monitor {}", env!("CARGO_PKG_VERSION"));
         println!("Mode: {mode:?}");
         if config.debug_logging {
             println!("Debug logging: on");
@@ -194,7 +194,7 @@ fn real_main() -> Result<(), String> {
 
 fn print_usage() {
     println!(
-        "ups-monitor 0.2.1 - USB HID UPS monitor
+        "ups-monitor {} - USB HID UPS monitor
 
 Usage:
   ups-monitor [--config PATH] [--test | --once | --monitor] [--interval SECONDS] [--log PATH] [--status PATH]
@@ -215,6 +215,7 @@ Options:
   -h, --help      show this help
 
 Real shutdown is off by default. Set enable_shutdown = true and dry_run = false
-to enable it. See README.md."
+to enable it. See README.md.",
+        env!("CARGO_PKG_VERSION")
     );
 }

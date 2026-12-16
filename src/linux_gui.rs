@@ -15,19 +15,90 @@ use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::StandardItem;
 use ksni::{Icon, MenuItem, ToolTip, Tray};
 
-use crate::config::Config;
+use crate::config::{AppTheme, Config};
 use crate::model::{format_runtime, Field, Summary};
+use crate::theme::{Rgb, ThemeColors};
 use crate::ui::{Command, Snapshot, TrayState};
 use crate::update::{UpdateEvent, UpdateHandle};
 
-const MUTED: egui::Color32 = egui::Color32::from_rgb(107, 114, 128);
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(37, 99, 235);
-const GREEN: egui::Color32 = egui::Color32::from_rgb(34, 197, 94);
-const RED: egui::Color32 = egui::Color32::from_rgb(220, 38, 38);
-const AMBER: egui::Color32 = egui::Color32::from_rgb(217, 119, 6);
-const ORANGE: egui::Color32 = egui::Color32::from_rgb(234, 88, 12);
-const GRAY: egui::Color32 = egui::Color32::from_rgb(156, 163, 175);
-const WHITE: egui::Color32 = egui::Color32::WHITE;
+#[derive(Clone, Copy)]
+enum StatusIcon {
+    Green,
+    Yellow,
+    Red,
+}
+
+impl StatusIcon {
+    fn rgba(self) -> &'static [u8] {
+        match self {
+            Self::Green => crate::icons::GREEN,
+            Self::Yellow => crate::icons::YELLOW,
+            Self::Red => crate::icons::RED,
+        }
+    }
+
+    fn from_tray_state(state: TrayState) -> Self {
+        match state {
+            TrayState::NotConnected => Self::Red,
+            TrayState::AutoOff => Self::Yellow,
+            TrayState::Good => Self::Green,
+        }
+    }
+
+    fn from_summary(summary: Summary, read_state: &str) -> Self {
+        if read_state != "OK" {
+            return if read_state.starts_with("STALE") {
+                Self::Yellow
+            } else {
+                Self::Red
+            };
+        }
+        match summary {
+            Summary::Online => Self::Green,
+            Summary::OnBattery => Self::Yellow,
+            Summary::Unknown | Summary::Inconsistent => Self::Red,
+        }
+    }
+
+    fn icon_data(self) -> egui::IconData {
+        egui::IconData {
+            rgba: self.rgba().to_vec(),
+            width: crate::icons::SIZE as u32,
+            height: crate::icons::SIZE as u32,
+        }
+    }
+}
+
+struct StatusTextures {
+    green: egui::TextureHandle,
+    yellow: egui::TextureHandle,
+    red: egui::TextureHandle,
+}
+
+impl StatusTextures {
+    fn new(ctx: &egui::Context) -> Self {
+        let load = |name: &str, rgba: &[u8]| {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [crate::icons::SIZE, crate::icons::SIZE],
+                rgba,
+            );
+            ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
+        };
+        Self {
+            green: load("status-green", crate::icons::GREEN),
+            yellow: load("status-yellow", crate::icons::YELLOW),
+            red: load("status-red", crate::icons::RED),
+        }
+    }
+
+    fn get(&self, icon: StatusIcon) -> &egui::TextureHandle {
+        match icon {
+            StatusIcon::Green => &self.green,
+            StatusIcon::Yellow => &self.yellow,
+            StatusIcon::Red => &self.red,
+        }
+    }
+}
 
 /// Run the Linux GUI. Blocks until the user exits the monitor.
 pub fn run(
@@ -55,10 +126,11 @@ pub fn run(
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("UPS Monitor")
+            .with_title("Universal UPS Monitor")
             .with_app_id("ups-monitor")
-            .with_inner_size([600.0, 680.0])
-            .with_min_inner_size([520.0, 560.0])
+            .with_icon(StatusIcon::Red.icon_data())
+            .with_inner_size([640.0, 720.0])
+            .with_min_inner_size([540.0, 560.0])
             .with_visible(!initial_hidden),
         renderer: eframe::Renderer::Glow,
         centered: true,
@@ -97,6 +169,7 @@ struct LinuxApp {
     tray_actions: Receiver<TrayAction>,
     tray_available: bool,
     last_tray: Option<TrayState>,
+    status_icons: StatusTextures,
     dialog: Option<Dialog>,
     form: Form,
     shutdown_requested: bool,
@@ -122,15 +195,7 @@ impl LinuxApp {
         tray_actions: Receiver<TrayAction>,
         tray_available: bool,
     ) -> Self {
-        let mut visuals = egui::Visuals::light();
-        visuals.selection.bg_fill = ACCENT;
-        visuals.hyperlink_color = ACCENT;
-        cc.egui_ctx.set_visuals(visuals);
-
-        let mut style = (*cc.egui_ctx.style_of(egui::Theme::Light)).clone();
-        style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-        style.spacing.button_padding = egui::vec2(12.0, 6.0);
-        cc.egui_ctx.set_style_of(egui::Theme::Light, style);
+        configure_styles(&cc.egui_ctx, config.theme);
         // A hidden window still needs a first logic pass to start polling.
         cc.egui_ctx.request_repaint();
         let wake_ctx = cc.egui_ctx.clone();
@@ -148,6 +213,7 @@ impl LinuxApp {
             tray_actions,
             tray_available,
             last_tray: None,
+            status_icons: StatusTextures::new(&cc.egui_ctx),
             dialog: None,
             form,
             shutdown_requested: false,
@@ -179,10 +245,10 @@ impl LinuxApp {
         }
     }
 
-    fn drain_snapshots(&mut self) {
+    fn drain_snapshots(&mut self, ctx: &egui::Context) {
         while let Ok(mut snapshot) = self.rx.try_recv() {
             let notice = snapshot.notice.take();
-            self.set_tray_state(snapshot.tray);
+            self.set_tray_state(ctx, snapshot.tray);
             if snapshot.shutdown_pending {
                 self.shutdown_requested = false;
             }
@@ -208,7 +274,7 @@ impl LinuxApp {
         }
     }
 
-    fn set_tray_state(&mut self, state: TrayState) {
+    fn set_tray_state(&mut self, ctx: &egui::Context, state: TrayState) {
         if self.last_tray == Some(state) {
             return;
         }
@@ -216,12 +282,21 @@ impl LinuxApp {
         if let Some(tray) = self.tray.as_ref() {
             let _ = tray.update(|tray| tray.state = state);
         }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(
+            StatusIcon::from_tray_state(state).icon_data(),
+        ))));
     }
 
     fn drain_tray_actions(&mut self, ctx: &egui::Context) {
         while let Ok(action) = self.tray_actions.try_recv() {
             match action {
                 TrayAction::Open => self.show_window(ctx),
+                TrayAction::CheckUpdates => {
+                    self.show_window(ctx);
+                    self.show_settings = true;
+                    self.menu_open = false;
+                    self.request_update_check();
+                }
                 TrayAction::Exit => self.exit(ctx),
             }
         }
@@ -267,35 +342,44 @@ impl LinuxApp {
     }
 
     fn main_ui(&mut self, ui: &mut egui::Ui) {
-        self.header_ui(ui);
+        let p = palette_for(ui);
+        self.header_ui(ui, &p);
         if self.show_settings {
-            self.app_settings_ui(ui);
+            self.app_settings_ui(ui, &p);
         } else {
-            self.readings_ui(ui);
-            self.settings_ui(ui);
+            self.monitor_ui(ui, &p);
+            self.shutdown_ui(ui, &p);
         }
-        self.footer_ui(ui);
+        self.footer_ui(ui, &p);
     }
 
-    fn header_ui(&mut self, ui: &mut egui::Ui) {
-        let product = self
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.reading.device.product.clone())
-            .unwrap_or_else(|| "Waiting for UPS".to_string());
+    fn header_ui(&mut self, ui: &mut egui::Ui, p: &ThemeColors) {
+        let version = format!("Version {}", crate::update::CURRENT_VERSION);
 
-        ui.add_space(2.0);
         let mut toggle_menu = false;
         let mut toggle_view = false;
+        let mut menu_anchor = None;
         ui.horizontal(|ui| {
-            if hamburger_button(ui, self.menu_open).clicked() {
+            let response = hamburger_button(ui, p, self.menu_open);
+            menu_anchor = Some(response.rect.left_bottom() + egui::vec2(0.0, 6.0));
+            if response.clicked() {
                 toggle_menu = true;
             }
             ui.add_space(4.0);
             ui.vertical(|ui| {
-                ui.heading(egui::RichText::new("UPS Monitor").size(28.0).strong());
+                ui.add(egui::Label::new(
+                    egui::RichText::new("Universal UPS Monitor")
+                        .size(28.0)
+                        .strong()
+                        .color(rgb(p.text)),
+                ));
                 ui.add(
-                    egui::Label::new(egui::RichText::new(product).size(13.0).color(MUTED)).wrap(),
+                    egui::Label::new(
+                        egui::RichText::new(version)
+                            .size(13.0)
+                            .color(rgb(p.muted)),
+                    )
+                    .wrap(),
                 );
             });
         });
@@ -303,284 +387,506 @@ impl LinuxApp {
             self.menu_open = !self.menu_open;
         }
         if self.menu_open {
-            let label = if self.show_settings {
-                "Back to Monitor"
-            } else {
-                "App Settings"
-            };
-            if ui.button(label).clicked() {
-                toggle_view = true;
+            if let Some(pos) = menu_anchor {
+                let ctx = ui.ctx().clone();
+                let label = if self.show_settings {
+                    "Back to Monitor"
+                } else {
+                    "App Settings"
+                };
+                egui::Area::new(egui::Id::new("ups-monitor-menu"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(pos)
+                    .show(&ctx, |ui| {
+                        egui::Frame::new()
+                            .fill(rgb(p.surface))
+                            .stroke(egui::Stroke::new(1.0, rgb(p.border)))
+                            .corner_radius(8)
+                            .inner_margin(egui::Margin::same(6))
+                            .show(ui, |ui| {
+                                let button = egui::Button::new(
+                                    egui::RichText::new(label)
+                                        .size(14.0)
+                                        .color(rgb(p.text)),
+                                )
+                                .fill(rgb(p.surface))
+                                .stroke(egui::Stroke::NONE)
+                                .min_size(egui::vec2(176.0, 30.0));
+                                if ui.add(button).clicked() {
+                                    toggle_view = true;
+                                }
+                            });
+                    });
+                if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+                    self.menu_open = false;
+                }
             }
         }
         if toggle_view {
             self.show_settings = !self.show_settings;
             self.menu_open = false;
         }
-        ui.add_space(8.0);
+        ui.add_space(10.0);
+    }
 
-        if let Some(snapshot) = &self.snapshot {
-            let summary = snapshot.reading.summary();
-            let color = status_color(summary, &snapshot.read_state);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("●").size(18.0).color(color));
-                ui.label(egui::RichText::new(summary.to_string()).size(20.0).strong());
-            });
-            if snapshot.read_state != "OK" {
-                let text_color = if snapshot.read_state.starts_with("STALE") {
-                    AMBER
+    fn monitor_ui(&mut self, ui: &mut egui::Ui, p: &ThemeColors) {
+        self.status_card(ui, p);
+        ui.add_space(10.0);
+        self.metrics_ui(ui, p);
+        ui.add_space(10.0);
+        self.details_ui(ui, p);
+        ui.add_space(10.0);
+    }
+
+    fn status_card(&self, ui: &mut egui::Ui, p: &ThemeColors) {
+        let (icon, headline, subline, accent, warning_state) = match self.snapshot.as_ref() {
+            None => (
+                StatusIcon::Red,
+                "Waiting for UPS".to_string(),
+                "Waiting for the first reading...".to_string(),
+                rgb(p.text),
+                false,
+            ),
+            Some(snapshot) => {
+                let summary = snapshot.reading.summary();
+                let icon = StatusIcon::from_summary(summary, &snapshot.read_state);
+                let (color, warning_state) = if snapshot.read_state != "OK" {
+                    if snapshot.read_state.starts_with("STALE") {
+                        (rgb(p.warning), true)
+                    } else {
+                        (rgb(p.danger), true)
+                    }
                 } else {
-                    RED
+                    match summary {
+                        Summary::Online => (rgb(p.success), false),
+                        Summary::OnBattery => (rgb(p.warning), false),
+                        Summary::Unknown | Summary::Inconsistent => (rgb(p.danger), false),
+                    }
                 };
+                let subline = if snapshot.read_state != "OK" {
+                    snapshot.read_state.clone()
+                } else {
+                    match summary {
+                        Summary::Online => "AC power connected".to_string(),
+                        Summary::OnBattery => "Running on battery power".to_string(),
+                        Summary::Unknown => "UPS status unavailable".to_string(),
+                        Summary::Inconsistent => "AC and battery status disagree".to_string(),
+                    }
+                };
+                (icon, summary.to_string(), subline, color, warning_state)
+            }
+        };
+        let texture = self.status_icons.get(icon);
+        card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::Image::new((texture.id(), egui::vec2(48.0, 48.0))));
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.add(egui::Label::new(
+                        egui::RichText::new(headline)
+                            .size(24.0)
+                            .strong()
+                            .color(accent),
+                    ));
+                    let subline_color = if warning_state {
+                        accent
+                    } else {
+                        rgb(p.muted)
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(subline)
+                                .size(13.0)
+                                .color(subline_color),
+                        )
+                        .wrap(),
+                    );
+                });
+            });
+        });
+    }
+
+    fn metrics_ui(&self, ui: &mut egui::Ui, p: &ThemeColors) {
+        let snapshot = self.snapshot.as_ref();
+        let gap = 10.0;
+        let width = ((ui.available_width() - 2.0 * gap) / 3.0).max(120.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            metric_card(
+                ui,
+                p,
+                width,
+                "Battery charge",
+                snapshot.map(|s| &s.reading.charge_percent),
+                |value| format!("{value}%"),
+            );
+            metric_card(
+                ui,
+                p,
+                width,
+                "Runtime remaining",
+                snapshot.map(|s| &s.reading.runtime_seconds),
+                format_runtime,
+            );
+            metric_card(
+                ui,
+                p,
+                width,
+                "Load",
+                snapshot.map(|s| &s.reading.load_percent),
+                |value| format!("{value}%"),
+            );
+        });
+    }
+
+    fn details_ui(&self, ui: &mut egui::Ui, p: &ThemeColors) {
+        card(ui, p, |ui| {
+            section_title(ui, p, "Power details");
+            match self.snapshot.as_ref() {
+                None => {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new("No reading yet. Waiting for the first UPS reading.")
+                                .size(13.0)
+                                .color(rgb(p.muted)),
+                        )
+                        .wrap(),
+                    );
+                }
+                Some(snapshot) => {
+                    let reading = &snapshot.reading;
+                    egui::Grid::new("power_details")
+                        .num_columns(4)
+                        .spacing([16.0, 8.0])
+                        .show(ui, |ui| {
+                            reading_cell(ui, p, "AC present", &reading.ac_present, |value| {
+                                if value { "Yes".to_string() } else { "No".to_string() }
+                            });
+                            reading_cell(ui, p, "On battery", &reading.on_battery, |value| {
+                                if value { "Yes".to_string() } else { "No".to_string() }
+                            });
+                            ui.end_row();
+
+                            reading_cell(ui, p, "Input voltage", &reading.input_voltage, |value| {
+                                format!("{value} V")
+                            });
+                            reading_cell(ui, p, "Output voltage", &reading.output_voltage, |value| {
+                                format!("{value} V")
+                            });
+                            ui.end_row();
+
+                            detail_label(ui, p, "Last updated");
+                            ui.add(egui::Label::new(
+                                egui::RichText::new(crate::logging::now_string(false))
+                                    .size(14.0)
+                                    .strong()
+                                    .color(rgb(p.text)),
+                            ));
+                            detail_label(ui, p, "Auto-shutdown");
+                            let (auto_text, auto_color) = if snapshot.auto_shutdown {
+                                ("Armed", rgb(p.text))
+                            } else {
+                                ("Off", rgb(p.muted))
+                            };
+                            ui.add(egui::Label::new(
+                                egui::RichText::new(auto_text)
+                                    .size(14.0)
+                                    .strong()
+                                    .color(auto_color),
+                            ));
+                            ui.end_row();
+                        });
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!(
+                                "Connected UPS: {}",
+                                reading.device.label()
+                            ))
+                            .size(12.0)
+                            .color(rgb(p.muted)),
+                        )
+                        .wrap(),
+                    );
+                }
+            }
+        });
+    }
+
+    fn shutdown_ui(&mut self, ui: &mut egui::Ui, p: &ThemeColors) {
+        card(ui, p, |ui| {
+            section_title(ui, p, "Automatic shutdown");
+            let auto = toggle_row(
+                ui,
+                p,
+                &mut self.form.auto,
+                "Enable automatic shutdown",
+            );
+            if auto.changed()
+                && self.form.auto
+                && crate::config::parse_battery_threshold(&self.form.threshold).is_err()
+            {
+                self.form.threshold = "20".to_string();
+            }
+
+            ui.add_space(2.0);
+            let auto_enabled = self.form.auto;
+            ui.add_enabled_ui(auto_enabled, |ui| {
+                let field_bg = rgb(p.field_bg);
+                let text = text_color(ui, p);
+                egui::Grid::new("shutdown_settings")
+                    .num_columns(2)
+                    .spacing([14.0, 8.0])
+                    .show(ui, |ui| {
+                        detail_label(ui, p, "Shut down when charge is at or below");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.form.threshold)
+                                    .desired_width(64.0)
+                                    .background_color(field_bg),
+                            );
+                            ui.label(egui::RichText::new("%").size(13.0).color(text));
+                        });
+                        ui.end_row();
+
+                        detail_label(ui, p, "Delay after threshold (seconds)");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.form.delay)
+                                .desired_width(64.0)
+                                .background_color(field_bg),
+                        );
+                        ui.end_row();
+
+                        detail_label(ui, p, "Warning before shutdown (seconds)");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.form.warning)
+                                .desired_width(64.0)
+                                .background_color(field_bg),
+                        );
+                        ui.end_row();
+
+                        detail_label(ui, p, "Action at this level");
+                        ui.vertical(|ui| {
+                            let mode_width = ((ui.available_width() - 8.0) / 2.0).max(120.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let log_only = segmented_option(
+                                    ui,
+                                    p,
+                                    !self.form.real_shutdown,
+                                    "Log only (no shutdown)",
+                                    mode_width,
+                                );
+                                if ui.is_enabled() && log_only.clicked() {
+                                    self.form.real_shutdown = false;
+                                }
+                                let real = segmented_option(
+                                    ui,
+                                    p,
+                                    self.form.real_shutdown,
+                                    "Real shutdown",
+                                    mode_width,
+                                );
+                                if ui.is_enabled() && real.clicked() {
+                                    self.form.real_shutdown = true;
+                                }
+                            });
+                            if self.form.real_shutdown {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(
+                                            "This will shut down Linux at the threshold.",
+                                        )
+                                        .size(12.0)
+                                        .color(if ui.is_enabled() {
+                                            rgb(p.warning)
+                                        } else {
+                                            rgb(p.disabled_text)
+                                        }),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                        ui.end_row();
+                    });
+            });
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+            toggle_row(ui, p, &mut self.form.start_with_os, "Start with Linux");
+            let start_with_os = self.form.start_with_os;
+            ui.add_enabled_ui(start_with_os, |ui| {
+                toggle_row(
+                    ui,
+                    p,
+                    &mut self.form.start_minimized,
+                    "Start minimized to tray",
+                );
+            });
+            if self.pending_shutdown() {
+                ui.add_space(6.0);
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(snapshot.read_state.as_str())
-                            .size(12.0)
-                            .color(text_color),
+                        egui::RichText::new(
+                            "A shutdown is pending. Cancel it to keep the system running.",
+                        )
+                        .size(12.0)
+                        .color(rgb(p.danger)),
                     )
                     .wrap(),
                 );
             }
-        } else {
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("●").size(18.0).color(GRAY));
-                ui.label(
-                    egui::RichText::new("Waiting for the first reading...")
-                        .size(14.0)
-                        .color(MUTED),
-                );
-            });
-        }
-
-        ui.add_space(8.0);
-        ui.separator();
-    }
-
-    fn readings_ui(&self, ui: &mut egui::Ui) {
-        let Some(snapshot) = self.snapshot.as_ref() else {
-            ui.label(egui::RichText::new("No reading yet.").color(MUTED));
-            ui.add_space(8.0);
-            ui.separator();
-            return;
-        };
-        let reading = &snapshot.reading;
-
-        ui.add_space(4.0);
-        egui::Grid::new("readings")
-            .num_columns(4)
-            .spacing([14.0, 7.0])
-            .show(ui, |ui| {
-                reading_cell(ui, "AC present", &reading.ac_present, |value| {
-                    if value {
-                        "Yes".to_string()
-                    } else {
-                        "No".to_string()
-                    }
-                });
-                reading_cell(ui, "On battery", &reading.on_battery, |value| {
-                    if value {
-                        "Yes".to_string()
-                    } else {
-                        "No".to_string()
-                    }
-                });
-                ui.end_row();
-
-                reading_cell(ui, "Charge", &reading.charge_percent, |value| {
-                    format!("{value}%")
-                });
-                reading_cell(ui, "Runtime", &reading.runtime_seconds, format_runtime);
-                ui.end_row();
-
-                reading_cell(ui, "Input", &reading.input_voltage, |value| {
-                    format!("{value} V")
-                });
-                reading_cell(ui, "Output", &reading.output_voltage, |value| {
-                    format!("{value} V")
-                });
-                ui.end_row();
-
-                reading_cell(ui, "Load", &reading.load_percent, |value| {
-                    format!("{value}%")
-                });
-                ui.label(egui::RichText::new("Updated").size(13.0).color(MUTED));
-                ui.label(
-                    egui::RichText::new(crate::logging::now_string(false))
-                        .size(14.0)
-                        .strong(),
-                );
-                ui.end_row();
-            });
-
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(format!("Device: {}", reading.device.label()))
-                .size(12.0)
-                .color(MUTED),
-        );
-        ui.add_space(8.0);
-        ui.separator();
-    }
-
-    fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(2.0);
-        ui.heading(egui::RichText::new("Automatic shutdown").size(17.0));
-
-        let auto = ui.checkbox(&mut self.form.auto, "Enable automatic shutdown");
-        if auto.changed()
-            && self.form.auto
-            && crate::config::parse_battery_threshold(&self.form.threshold).is_err()
-        {
-            self.form.threshold = "20".to_string();
-        }
-
-        ui.add_enabled_ui(self.form.auto, |ui| {
-            egui::Grid::new("settings")
-                .num_columns(2)
-                .spacing([12.0, 8.0])
-                .show(ui, |ui| {
-                    ui.label("Shut down when at or below");
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.form.threshold)
-                                .desired_width(70.0),
-                        );
-                        ui.label("%");
-                    });
-                    ui.end_row();
-
-                    ui.label("Delay after level is reached (seconds)");
-                    ui.add(egui::TextEdit::singleline(&mut self.form.delay).desired_width(70.0));
-                    ui.end_row();
-
-                    ui.label("Warning (seconds)");
-                    ui.add(egui::TextEdit::singleline(&mut self.form.warning).desired_width(70.0));
-                    ui.end_row();
-
-                    ui.label("Action at this level");
-                    egui::ComboBox::from_id_salt("shutdown_mode")
-                        .selected_text(if self.form.real_shutdown {
-                            "Real shutdown"
-                        } else {
-                            "Log only (no shutdown)"
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.form.real_shutdown,
-                                false,
-                                "Log only (no shutdown)",
-                            );
-                            ui.selectable_value(
-                                &mut self.form.real_shutdown,
-                                true,
-                                "Real shutdown",
-                            );
-                        });
-                    ui.end_row();
-                });
-        });
-
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.form.start_with_os, "Start with Linux");
-            ui.checkbox(&mut self.form.start_minimized, "Start minimized to tray");
-        });
-
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui
-                .add(
-                    egui::Button::new(egui::RichText::new("Save settings").color(WHITE))
-                        .fill(ACCENT),
-                )
-                .clicked()
-            {
-                self.request_save();
-            }
-
-            if self.pending_shutdown() {
-                if ui
-                    .add(
-                        egui::Button::new(egui::RichText::new("Cancel shutdown").color(WHITE))
-                            .fill(egui::Color32::from_rgb(107, 114, 128)),
-                    )
-                    .clicked()
-                {
-                    self.shutting_down.store(false, Ordering::SeqCst);
-                    self.shutdown_requested = false;
-                    let _ = self.tx.send(Command::CancelShutdown);
+                if primary_button(ui, p, "Save settings").clicked() {
+                    self.request_save();
                 }
-            } else if ui
-                .add(egui::Button::new(egui::RichText::new("Shut down now").color(WHITE)).fill(RED))
-                .clicked()
-            {
-                self.confirm_shutdown();
-            }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.pending_shutdown() {
+                        if secondary_button(ui, p, "Cancel shutdown").clicked() {
+                            self.shutting_down.store(false, Ordering::SeqCst);
+                            self.shutdown_requested = false;
+                            let _ = self.tx.send(Command::CancelShutdown);
+                        }
+                    } else if danger_button(ui, p, "Shut down now").clicked() {
+                        self.confirm_shutdown();
+                    }
+                });
+            });
         });
-        ui.add_space(8.0);
     }
 
-    fn app_settings_ui(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(2.0);
-        ui.heading(egui::RichText::new("App Settings").size(22.0));
-        self.updates_ui(ui);
-        self.debug_ui(ui);
-        ui.add_space(4.0);
-        if ui.button("Back to Monitor").clicked() {
+    fn app_settings_ui(&mut self, ui: &mut egui::Ui, p: &ThemeColors) {
+        ui.add(egui::Label::new(
+            egui::RichText::new("App Settings")
+                .size(22.0)
+                .strong()
+                .color(rgb(p.text)),
+        ));
+        ui.add_space(8.0);
+
+        card(ui, p, |ui| {
+            section_title(ui, p, "Appearance");
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Theme").size(13.0).color(rgb(p.muted)),
+                )
+                .wrap(),
+            );
+            ui.add_space(4.0);
+            let width = ((ui.available_width() - 16.0) / 3.0).max(100.0);
+            let current = self.config.theme;
+            let ctx = ui.ctx().clone();
+            let mut picked = None;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (theme, label) in [
+                    (AppTheme::Light, "Light"),
+                    (AppTheme::Dark, "Dark"),
+                    (AppTheme::System, "System"),
+                ] {
+                    if segmented_option(ui, p, current == theme, label, width).clicked() {
+                        picked = Some(theme);
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("System follows the desktop appearance preference.")
+                        .size(12.0)
+                        .color(rgb(p.muted)),
+                )
+                .wrap(),
+            );
+            if let Some(theme) = picked {
+                if theme != current {
+                    self.set_theme_preference(&ctx, theme);
+                }
+            }
+        });
+        ui.add_space(10.0);
+        self.updates_ui(ui, p);
+        ui.add_space(10.0);
+        self.debug_ui(ui, p);
+        ui.add_space(10.0);
+        if secondary_button(ui, p, "Back to Monitor").clicked() {
             self.show_settings = false;
             self.menu_open = false;
         }
-        ui.add_space(8.0);
     }
 
-    fn updates_ui(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(2.0);
-        ui.separator();
-        ui.add_space(2.0);
-        ui.heading(egui::RichText::new("Updates").size(17.0));
-        let auto_response = ui.checkbox(
-            &mut self.form.auto_check_updates,
-            "Automatically Check For Updates",
-        );
-        if auto_response.changed() {
-            self.persist_auto_check();
-        }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!self.update_busy, egui::Button::new("Check For Updates"))
-                .clicked()
+    fn updates_ui(&mut self, ui: &mut egui::Ui, p: &ThemeColors) {
+        card(ui, p, |ui| {
+            section_title(ui, p, "Updates");
+            if toggle_row(
+                ui,
+                p,
+                &mut self.form.auto_check_updates,
+                "Automatically check for updates",
+            )
+            .changed()
             {
-                self.request_update_check();
+                self.persist_auto_check();
             }
+            ui.add_space(6.0);
+            let busy = self.update_busy;
+            ui.add_enabled_ui(!busy, |ui| {
+                if secondary_button(ui, p, "Check For Updates").clicked() {
+                    self.request_update_check();
+                }
+            });
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(self.update_status.as_str())
+                        .size(12.0)
+                        .color(rgb(p.muted)),
+                )
+                .wrap(),
+            );
         });
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(self.update_status.as_str())
-                    .size(12.0)
-                    .color(MUTED),
-            )
-            .wrap(),
-        );
-        ui.add_space(8.0);
     }
 
-    fn debug_ui(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(2.0);
-        ui.separator();
-        ui.add_space(2.0);
-        ui.heading(egui::RichText::new("Debug").size(17.0));
-        let response = ui.checkbox(&mut self.form.debug_logging, "Debug Logging");
-        if response.changed() {
-            self.persist_debug_logging();
-        }
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new("When off, no log or status files are written while the app runs.")
+    fn debug_ui(&mut self, ui: &mut egui::Ui, p: &ThemeColors) {
+        card(ui, p, |ui| {
+            section_title(ui, p, "Debug");
+            if toggle_row(ui, p, &mut self.form.debug_logging, "Debug Logging").changed() {
+                self.persist_debug_logging();
+            }
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "When off, no log or status files are written while the app runs.",
+                    )
                     .size(12.0)
-                    .color(MUTED),
-            )
-            .wrap(),
-        );
-        ui.add_space(8.0);
+                    .color(rgb(p.muted)),
+                )
+                .wrap(),
+            );
+        });
+    }
+
+    fn set_theme_preference(&mut self, ctx: &egui::Context, theme: AppTheme) {
+        if theme == self.config.theme {
+            return;
+        }
+        let mut updated = self.config.clone();
+        updated.theme = theme;
+        if let Err(e) = Config::save(&self.config_path, &updated) {
+            self.dialog = Some(Dialog::error(
+                "Appearance not saved",
+                format!("Cannot write {}: {e}", self.config_path.display()),
+            ));
+            return;
+        }
+        self.config = updated.clone();
+        let _ = self.tx.send(Command::SaveConfig(updated));
+        ctx.set_theme(theme_preference(theme));
+        ctx.request_repaint();
     }
 
     fn persist_debug_logging(&mut self) {
@@ -693,16 +999,19 @@ impl LinuxApp {
         }
     }
 
-    fn footer_ui(&self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        ui.separator();
-        ui.add_space(4.0);
+    fn footer_ui(&self, ui: &mut egui::Ui, p: &ThemeColors) {
+        ui.add_space(6.0);
         let text = if self.tray_available {
             "Close hides this window. The tray icon stays."
         } else {
             "Tray icon unavailable. Closing the window exits."
         };
-        ui.label(egui::RichText::new(text).size(12.0).color(MUTED));
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(text).size(12.0).color(rgb(p.muted)),
+            )
+            .wrap(),
+        );
     }
 
     fn read_form(&self) -> Result<Config, String> {
@@ -839,32 +1148,55 @@ impl LinuxApp {
         let mut close = false;
         let mut action = None;
 
-        egui::Window::new("UPS Monitor")
+        egui::Window::new("Universal UPS Monitor")
             .id(egui::Id::unique("ups-monitor-dialog"))
             .collapsible(false)
             .resizable([false, false])
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
+                let p = palette_for(ui);
+                let title_color = match dialog.kind {
+                    DialogKind::Info | DialogKind::Confirm => rgb(p.accent),
+                    DialogKind::Error | DialogKind::Danger => rgb(p.danger),
+                };
+                let (button_fill, button_text) = match dialog.kind {
+                    DialogKind::Info | DialogKind::Confirm => (rgb(p.accent), rgb(p.on_accent)),
+                    DialogKind::Error | DialogKind::Danger => (rgb(p.danger_bg), rgb(p.on_danger)),
+                };
                 ui.set_max_width(460.0);
-                ui.heading(
+                ui.add(egui::Label::new(
                     egui::RichText::new(dialog.title.clone())
                         .size(18.0)
-                        .color(dialog.kind.color()),
-                );
+                        .strong()
+                        .color(title_color),
+                ));
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new(dialog.text.as_str()).size(14.0));
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(dialog.text.as_str())
+                            .size(14.0)
+                            .color(rgb(p.text)),
+                    )
+                    .wrap(),
+                );
                 ui.add_space(10.0);
                 ui.separator();
                 ui.add_space(6.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let primary =
-                        egui::Button::new(egui::RichText::new(dialog.primary.clone()).color(WHITE))
-                            .fill(dialog.kind.color());
+                    let primary = egui::Button::new(
+                        egui::RichText::new(dialog.primary.clone())
+                            .size(14.0)
+                            .color(button_text),
+                    )
+                    .fill(button_fill)
+                    .stroke(egui::Stroke::new(1.0, button_fill))
+                    .corner_radius(8)
+                    .min_size(egui::vec2(0.0, 34.0));
                     if ui.add(primary).clicked() {
                         action = Some(dialog.action.clone());
                         close = true;
                     }
-                    if dialog.kind.is_confirm() && ui.button("Cancel").clicked() {
+                    if dialog.kind.is_confirm() && secondary_button(ui, &p, "Cancel").clicked() {
                         close = true;
                     }
                 });
@@ -882,7 +1214,7 @@ impl LinuxApp {
 impl eframe::App for LinuxApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.check_tray(ctx);
-        self.drain_snapshots();
+        self.drain_snapshots(ctx);
         self.drain_tray_actions(ctx);
         self.drain_update_events(ctx);
         self.maybe_auto_update_check();
@@ -897,13 +1229,22 @@ impl eframe::App for LinuxApp {
         self.handle_close(&ctx);
         let dialog_open = self.dialog.is_some();
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_enabled_ui(!dialog_open, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.main_ui(ui);
+        let p = ThemeColors::for_dark(ctx.theme() == egui::Theme::Dark);
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(rgb(p.bg))
+                    .inner_margin(egui::Margin::same(16)),
+            )
+            .show(ui, |ui| {
+                ui.add_enabled_ui(!dialog_open, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            self.main_ui(ui);
+                        });
                 });
             });
-        });
 
         self.dialog_ui(&ctx);
     }
@@ -1008,17 +1349,12 @@ impl DialogKind {
         matches!(self, Self::Confirm | Self::Danger)
     }
 
-    fn color(self) -> egui::Color32 {
-        match self {
-            Self::Info | Self::Confirm => ACCENT,
-            Self::Error | Self::Danger => RED,
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
 enum TrayAction {
     Open,
+    CheckUpdates,
     Exit,
 }
 
@@ -1059,6 +1395,14 @@ impl Tray for LinuxTray {
             }
             .into(),
             StandardItem::<LinuxTray> {
+                label: "Check For Updates".to_string(),
+                activate: Box::new(|tray| {
+                    let _ = tray.actions.send(TrayAction::CheckUpdates);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem::<LinuxTray> {
                 label: "Exit Monitor".to_string(),
                 activate: Box::new(|tray| {
                     let _ = tray.actions.send(TrayAction::Exit);
@@ -1074,20 +1418,20 @@ impl Tray for LinuxTray {
     }
 }
 
-fn hamburger_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
+fn hamburger_button(ui: &mut egui::Ui, p: &ThemeColors, open: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(34.0, 30.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let bg = if response.is_pointer_button_down_on() || open {
-            egui::Color32::from_rgb(219, 213, 209)
+            rgb(p.secondary_pressed)
         } else if response.hovered() {
-            egui::Color32::from_rgb(235, 231, 229)
+            rgb(p.secondary_hover)
         } else {
-            egui::Color32::from_rgb(245, 242, 240)
+            rgb(p.secondary)
         };
         ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(8), bg);
+            .rect_filled(rect, egui::CornerRadius::same(7), bg);
         let center = rect.center();
-        let stroke = egui::Stroke::new(2.0, egui::Color32::from_rgb(39, 24, 17));
+        let stroke = egui::Stroke::new(2.0, rgb(p.text));
         for offset in [-5.0_f32, 0.0, 5.0] {
             ui.painter().line_segment(
                 [
@@ -1102,32 +1446,11 @@ fn hamburger_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
 }
 
 fn tray_icon(state: TrayState) -> Icon {
-    let size = 22i32;
-    let color: [u8; 3] = match state {
-        TrayState::NotConnected => [224, 40, 40],
-        TrayState::AutoOff => [232, 216, 0],
-        TrayState::Good => [32, 176, 32],
-    };
-    let mut data = vec![0u8; (size * size * 4) as usize];
-    let center = (size as f32 - 1.0) / 2.0;
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
-            let distance = (dx * dx + dy * dy).sqrt();
-            let index = ((y * size + x) * 4) as usize;
-            if distance <= 8.0 {
-                data[index] = 255;
-                data[index + 1] = color[0];
-                data[index + 2] = color[1];
-                data[index + 3] = color[2];
-            } else if distance <= 9.5 {
-                data[index] = 230;
-                data[index + 1] = 255;
-                data[index + 2] = 255;
-                data[index + 3] = 255;
-            }
-        }
+    let rgba = crate::icons::for_tray_state(state);
+    let size = crate::icons::SIZE as i32;
+    let mut data = Vec::with_capacity(rgba.len());
+    for pixel in rgba.chunks_exact(4) {
+        data.extend_from_slice(&[pixel[3], pixel[0], pixel[1], pixel[2]]);
     }
     Icon {
         width: size,
@@ -1136,37 +1459,361 @@ fn tray_icon(state: TrayState) -> Icon {
     }
 }
 
-fn status_color(summary: Summary, read_state: &str) -> egui::Color32 {
-    if read_state != "OK" {
-        return if read_state.starts_with("STALE") {
-            AMBER
+fn rgb(color: Rgb) -> egui::Color32 {
+    egui::Color32::from_rgb(color.0, color.1, color.2)
+}
+
+fn palette_for(ui: &egui::Ui) -> ThemeColors {
+    ThemeColors::for_dark(ui.visuals().dark_mode)
+}
+
+fn text_color(ui: &egui::Ui, p: &ThemeColors) -> egui::Color32 {
+    if ui.is_enabled() {
+        rgb(p.text)
+    } else {
+        rgb(p.disabled_text)
+    }
+}
+
+fn theme_preference(theme: AppTheme) -> egui::ThemePreference {
+    match theme {
+        AppTheme::Light => egui::ThemePreference::Light,
+        AppTheme::Dark => egui::ThemePreference::Dark,
+        AppTheme::System => egui::ThemePreference::System,
+    }
+}
+
+fn configure_styles(ctx: &egui::Context, preference: AppTheme) {
+    for dark in [false, true] {
+        let p = ThemeColors::for_dark(dark);
+        let mut visuals = if dark {
+            egui::Visuals::dark()
         } else {
-            RED
+            egui::Visuals::light()
         };
+        visuals.panel_fill = rgb(p.bg);
+        visuals.window_fill = rgb(p.surface);
+        visuals.faint_bg_color = rgb(p.surface_alt);
+        visuals.extreme_bg_color = rgb(p.field_bg);
+        visuals.text_edit_bg_color = Some(rgb(p.field_bg));
+        visuals.selection.bg_fill = rgb(p.accent);
+        visuals.selection.stroke = egui::Stroke::new(1.0, rgb(p.on_accent));
+        visuals.hyperlink_color = rgb(p.accent);
+        visuals.warn_fg_color = rgb(p.warning);
+        visuals.error_fg_color = rgb(p.danger);
+        visuals.window_stroke = egui::Stroke::new(1.0, rgb(p.border));
+        visuals.window_corner_radius = egui::CornerRadius::same(10);
+        visuals.menu_corner_radius = egui::CornerRadius::same(8);
+        visuals.override_text_color = Some(rgb(p.text));
+        let corner = egui::CornerRadius::same(6);
+        visuals.widgets.noninteractive.bg_fill = rgb(p.surface);
+        visuals.widgets.noninteractive.weak_bg_fill = rgb(p.surface);
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, rgb(p.border));
+        visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, rgb(p.text));
+        visuals.widgets.noninteractive.corner_radius = corner;
+        visuals.widgets.inactive.bg_fill = rgb(p.secondary);
+        visuals.widgets.inactive.weak_bg_fill = rgb(p.secondary);
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, rgb(p.border));
+        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, rgb(p.secondary_text));
+        visuals.widgets.inactive.corner_radius = corner;
+        visuals.widgets.hovered.bg_fill = rgb(p.secondary_hover);
+        visuals.widgets.hovered.weak_bg_fill = rgb(p.secondary_hover);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, rgb(p.border));
+        visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, rgb(p.text));
+        visuals.widgets.hovered.corner_radius = corner;
+        visuals.widgets.active.bg_fill = rgb(p.secondary_pressed);
+        visuals.widgets.active.weak_bg_fill = rgb(p.secondary_pressed);
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, rgb(p.accent));
+        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, rgb(p.text));
+        visuals.widgets.active.corner_radius = corner;
+        visuals.widgets.open.bg_fill = rgb(p.secondary);
+        visuals.widgets.open.weak_bg_fill = rgb(p.secondary);
+        visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, rgb(p.border));
+        visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, rgb(p.text));
+        visuals.widgets.open.corner_radius = corner;
+        let theme = if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        ctx.set_visuals_of(theme, visuals);
+        let mut style = (*ctx.style_of(theme)).clone();
+        style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+        style.spacing.button_padding = egui::vec2(14.0, 7.0);
+        style.spacing.window_margin = egui::Margin::same(16);
+        ctx.set_style_of(theme, style);
     }
-    match summary {
-        Summary::Online => GREEN,
-        Summary::OnBattery => ORANGE,
-        Summary::Unknown => GRAY,
-        Summary::Inconsistent => RED,
+    ctx.set_theme(theme_preference(preference));
+}
+
+fn card<R>(
+    ui: &mut egui::Ui,
+    p: &ThemeColors,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    egui::Frame::new()
+        .fill(rgb(p.surface))
+        .stroke(egui::Stroke::new(1.0, rgb(p.border)))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add_contents(ui)
+        })
+        .inner
+}
+
+fn section_title(ui: &mut egui::Ui, p: &ThemeColors, title: &str) {
+    ui.add(egui::Label::new(
+        egui::RichText::new(title)
+            .size(16.0)
+            .strong()
+            .color(rgb(p.text)),
+    ));
+    ui.add_space(8.0);
+}
+
+fn detail_label(ui: &mut egui::Ui, p: &ThemeColors, label: &str) {
+    ui.add(egui::Label::new(
+        egui::RichText::new(label)
+            .size(13.0)
+            .color(if ui.is_enabled() {
+                rgb(p.muted)
+            } else {
+                rgb(p.disabled_text)
+            }),
+    ));
+}
+
+fn metric_card<T: Copy>(
+    ui: &mut egui::Ui,
+    p: &ThemeColors,
+    width: f32,
+    title: &str,
+    field: Option<&Field<T>>,
+    format: impl Fn(T) -> String,
+) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 86.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            egui::Frame::new()
+                .fill(rgb(p.surface))
+                .stroke(egui::Stroke::new(1.0, rgb(p.border)))
+                .corner_radius(10)
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.set_min_height(58.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(title).size(12.0).color(rgb(p.muted)),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(2.0);
+                    match field {
+                        Some(Field::Available { value, source }) => {
+                            let response = ui.add(egui::Label::new(
+                                egui::RichText::new(format(*value))
+                                    .size(24.0)
+                                    .strong()
+                                    .color(rgb(p.text)),
+                            ));
+                            response.on_hover_text(source.as_str());
+                        }
+                        Some(Field::Unavailable { reason }) => {
+                            let response = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new("Unavailable")
+                                        .size(15.0)
+                                        .color(rgb(p.muted)),
+                                )
+                                .wrap(),
+                            );
+                            if !reason.is_empty() {
+                                response.on_hover_text(reason);
+                            }
+                        }
+                        None => {
+                            ui.add(egui::Label::new(
+                                egui::RichText::new("—")
+                                    .size(24.0)
+                                    .strong()
+                                    .color(rgb(p.muted)),
+                            ));
+                        }
+                    }
+                });
+        },
+    );
+}
+
+fn toggle_row(
+    ui: &mut egui::Ui,
+    p: &ThemeColors,
+    checked: &mut bool,
+    label: &str,
+) -> egui::Response {
+    let enabled = ui.is_enabled();
+    let (rect, mut response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let label_color = if enabled {
+            rgb(p.text)
+        } else {
+            rgb(p.disabled_text)
+        };
+        let galley = ui.painter().layout_no_wrap(
+            label.to_string(),
+            egui::FontId::proportional(14.0),
+            label_color,
+        );
+        ui.painter().galley(
+            egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
+            galley,
+            label_color,
+        );
+        let switch_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.right() - 40.0, rect.center().y - 10.0),
+            egui::vec2(40.0, 20.0),
+        );
+        let track = if !enabled {
+            rgb(p.disabled_bg)
+        } else if *checked {
+            rgb(p.accent)
+        } else {
+            rgb(p.secondary_pressed)
+        };
+        ui.painter().rect_filled(switch_rect, 10, track);
+        let knob_x = if *checked {
+            switch_rect.right() - 10.0
+        } else {
+            switch_rect.left() + 10.0
+        };
+        let knob = if !enabled {
+            rgb(p.disabled_text)
+        } else if *checked {
+            rgb(p.on_accent)
+        } else {
+            rgb(if p.dark { p.text } else { p.surface })
+        };
+        ui.painter()
+            .circle_filled(egui::pos2(knob_x, switch_rect.center().y), 7.0, knob);
     }
+    if enabled && response.clicked() {
+        *checked = !*checked;
+        response.mark_changed();
+    }
+    response
+}
+
+fn segmented_option(
+    ui: &mut egui::Ui,
+    p: &ThemeColors,
+    selected: bool,
+    label: &str,
+    width: f32,
+) -> egui::Response {
+    let enabled = ui.is_enabled();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 32.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let (fill, stroke, text) = if !enabled {
+            (rgb(p.disabled_bg), rgb(p.border), rgb(p.disabled_text))
+        } else if selected {
+            (rgb(p.accent), rgb(p.accent), rgb(p.on_accent))
+        } else if response.hovered() {
+            (rgb(p.secondary_hover), rgb(p.border), rgb(p.text))
+        } else {
+            (rgb(p.surface_alt), rgb(p.border), rgb(p.text))
+        };
+        ui.painter().rect(
+            rect,
+            8,
+            fill,
+            egui::Stroke::new(1.0, stroke),
+            egui::StrokeKind::Inside,
+        );
+        let galley = ui.painter().layout_no_wrap(
+            label.to_string(),
+            egui::FontId::proportional(14.0),
+            text,
+        );
+        ui.painter()
+            .galley(rect.center() - galley.size() / 2.0, galley, text);
+    }
+    response
+}
+
+fn palette_button(
+    ui: &mut egui::Ui,
+    p: &ThemeColors,
+    label: &str,
+    fill: Rgb,
+    text: Rgb,
+    border: Rgb,
+) -> egui::Response {
+    let enabled = ui.is_enabled();
+    let fill_color = if enabled {
+        rgb(fill)
+    } else {
+        rgb(p.disabled_bg)
+    };
+    let text_color = if enabled {
+        rgb(text)
+    } else {
+        rgb(p.disabled_text)
+    };
+    let border_color = if enabled {
+        rgb(border)
+    } else {
+        rgb(p.border)
+    };
+    let button = egui::Button::new(
+        egui::RichText::new(label)
+            .size(14.0)
+            .color(text_color),
+    )
+    .fill(fill_color)
+    .stroke(egui::Stroke::new(1.0, border_color))
+    .corner_radius(8)
+    .min_size(egui::vec2(0.0, 34.0));
+    ui.add_enabled(enabled, button)
+}
+
+fn primary_button(ui: &mut egui::Ui, p: &ThemeColors, label: &str) -> egui::Response {
+    palette_button(ui, p, label, p.accent, p.on_accent, p.accent)
+}
+
+fn secondary_button(ui: &mut egui::Ui, p: &ThemeColors, label: &str) -> egui::Response {
+    palette_button(ui, p, label, p.secondary, p.secondary_text, p.border)
+}
+
+fn danger_button(ui: &mut egui::Ui, p: &ThemeColors, label: &str) -> egui::Response {
+    palette_button(ui, p, label, p.danger_bg, p.on_danger, p.danger_bg)
 }
 
 fn reading_cell<T: Copy>(
     ui: &mut egui::Ui,
+    p: &ThemeColors,
     label: &str,
     field: &Field<T>,
     format: impl Fn(T) -> String,
 ) {
-    ui.label(egui::RichText::new(label).size(13.0).color(MUTED));
+    detail_label(ui, p, label);
     match field {
         Field::Available { value, source } => {
-            ui.label(egui::RichText::new(format(*value)).size(14.0).strong())
-                .on_hover_text(source.as_str());
+            ui.add(egui::Label::new(
+                egui::RichText::new(format(*value))
+                    .size(14.0)
+                    .strong()
+                    .color(rgb(p.text)),
+            ))
+            .on_hover_text(source.as_str());
         }
         Field::Unavailable { reason } => {
             ui.add(egui::Label::new(
-                egui::RichText::new("unavailable").size(14.0).color(MUTED),
+                egui::RichText::new("Unavailable").size(14.0).color(rgb(p.muted)),
             ))
             .on_hover_text(reason);
         }
@@ -1198,8 +1845,31 @@ mod tests {
     #[test]
     fn tray_icon_has_argb_pixels() {
         let icon = tray_icon(TrayState::Good);
-        assert_eq!(icon.width, 22);
-        assert_eq!(icon.height, 22);
-        assert_eq!(icon.data.len(), 22 * 22 * 4);
+        assert_eq!(icon.width, crate::icons::SIZE as i32);
+        assert_eq!(icon.height, crate::icons::SIZE as i32);
+        assert_eq!(icon.data.len(), crate::icons::SIZE * crate::icons::SIZE * 4);
+        assert!(icon.data.chunks_exact(4).any(|pixel| pixel[0] == 255));
+    }
+
+    #[test]
+    fn tray_icons_match_their_states() {
+        let red = tray_icon(TrayState::NotConnected);
+        let yellow = tray_icon(TrayState::AutoOff);
+        let green = tray_icon(TrayState::Good);
+        assert_ne!(red.data, yellow.data);
+        assert_ne!(yellow.data, green.data);
+    }
+
+    #[test]
+    fn status_icons_use_three_states() {
+        let green = StatusIcon::from_summary(Summary::Online, "OK").rgba();
+        let yellow = StatusIcon::from_summary(Summary::OnBattery, "OK").rgba();
+        let red = StatusIcon::from_summary(Summary::Inconsistent, "OK").rgba();
+        assert_eq!(green, crate::icons::GREEN);
+        assert_eq!(yellow, crate::icons::YELLOW);
+        assert_eq!(red, crate::icons::RED);
+        assert_eq!(StatusIcon::from_tray_state(TrayState::Good).rgba(), crate::icons::GREEN);
+        assert_eq!(StatusIcon::from_tray_state(TrayState::AutoOff).rgba(), crate::icons::YELLOW);
+        assert_eq!(StatusIcon::from_tray_state(TrayState::NotConnected).rgba(), crate::icons::RED);
     }
 }

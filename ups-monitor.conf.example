@@ -46,6 +46,9 @@ auto_check_updates = true
 # log or status files while it runs. Turn it on to write the files below.
 debug_logging = false
 
+# App appearance: light, dark, or system (follow the desktop preference).
+theme = system
+
 # After a shutdown trigger, the latch clears only when AC returns and the
 # charge is above threshold + 5% (capped at 100%) for this many seconds.
 latch_reset_seconds = 60

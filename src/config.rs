@@ -1,5 +1,28 @@
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppTheme {
+    Light,
+    Dark,
+    System,
+}
+
+impl Default for AppTheme {
+    fn default() -> Self {
+        Self::System
+    }
+}
+
+impl AppTheme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::System => "system",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub poll_interval_seconds: u64,
@@ -13,6 +36,7 @@ pub struct Config {
     pub start_minimized: bool,
     pub auto_check_updates: bool,
     pub debug_logging: bool,
+    pub theme: AppTheme,
     pub latch_reset_seconds: u64,
     pub log_path: PathBuf,
     pub status_path: PathBuf,
@@ -32,6 +56,7 @@ impl Default for Config {
             start_minimized: false,
             auto_check_updates: true,
             debug_logging: false,
+            theme: AppTheme::System,
             latch_reset_seconds: 60,
             log_path: PathBuf::from("ups-monitor.log"),
             status_path: PathBuf::from("ups-status.txt"),
@@ -91,6 +116,7 @@ impl Config {
                 "start_minimized" => cfg.start_minimized = parse_bool(value, key, idx)?,
                 "auto_check_updates" => cfg.auto_check_updates = parse_bool(value, key, idx)?,
                 "debug_logging" => cfg.debug_logging = parse_bool(value, key, idx)?,
+                "theme" => cfg.theme = parse_theme(value, key, idx)?,
                 "latch_reset_seconds" => {
                     cfg.latch_reset_seconds = parse_u64(value, key, idx)?
                 }
@@ -120,6 +146,7 @@ impl Config {
              start_minimized = {}\n\
              auto_check_updates = {}\n\
              debug_logging = {}\n\
+             theme = {}\n\
              latch_reset_seconds = {}\n\
              log_path = {}\n\
              status_path = {}\n",
@@ -136,6 +163,7 @@ impl Config {
             c.start_minimized,
             c.auto_check_updates,
             c.debug_logging,
+            c.theme.as_str(),
             c.latch_reset_seconds,
             c.log_path.display(),
             c.status_path.display(),
@@ -181,6 +209,18 @@ fn parse_bool(value: &str, key: &str, idx: usize) -> Result<bool, String> {
         "true" | "yes" | "1" => Ok(true),
         "false" | "no" | "0" => Ok(false),
         _ => Err(format!("line {}: {key} must be true or false", idx + 1)),
+    }
+}
+
+fn parse_theme(value: &str, key: &str, idx: usize) -> Result<AppTheme, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "light" => Ok(AppTheme::Light),
+        "dark" => Ok(AppTheme::Dark),
+        "system" => Ok(AppTheme::System),
+        _ => Err(format!(
+            "line {}: {key} must be light, dark, or system",
+            idx + 1
+        )),
     }
 }
 
