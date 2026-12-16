@@ -1,4 +1,4 @@
-# USB HID UPS Monitor
+# Universal UPS Monitor
 
 A small monitor for USB HID Power Device UPSes on Windows and Linux. It reads
 the UPS directly with documented HID APIs through Windows HID or Linux
@@ -16,6 +16,19 @@ when it is off, the app does not write log or status files while it runs.
 distributed as an AppImage. The Windows backend is hardware-tested. The Linux
 build passes its test suite and the AppImage smoke tests, but it has not yet
 been tested with a physical UPS here; see [docs/LINUX.md](docs/LINUX.md).
+
+## Download
+
+Get the latest release from
+[GitHub Releases](https://github.com/fyzenon/universal-ups-monitor/releases/latest).
+Each release provides only two files:
+
+- `ups-monitor-windows-x64.zip` for Windows 10/11 x64. Unzip it and run
+  `ups-monitor.exe`.
+- `ups-monitor-x86_64.AppImage` for Linux x86_64. Make it executable and run
+  it.
+
+SHA-256 hashes for both files are in the release notes.
 
 ## Supported UPSes
 
@@ -201,9 +214,10 @@ APPIMAGETOOL="$PWD/tools/appimagetool-x86_64.AppImage" \
 bash packaging/linux/build-appimage.sh
 ```
 
-The result is `release/linux/ups-monitor-x86_64.AppImage`, plus a Linux README,
-config example, udev rule, license, and SHA-256 checksum. The GitHub Actions
-workflow does the same build and uploads the Linux release files as an artifact.
+The build script creates `release/linux/ups-monitor-x86_64.AppImage`, plus a
+Linux README, config example, udev rule, license, and SHA-256 checksum. The
+GitHub Actions workflow runs the tests, builds the AppImage, and attaches only
+the AppImage to a tagged GitHub Release.
 
 ## Release builds
 
@@ -218,7 +232,8 @@ This builds the GNU x64 release and writes:
 - `release/windows/ups-monitor.exe`
 - `release/windows/ups-monitor-windows-x64.zip`
 
-Upload the zip to a GitHub Release. Do not commit the binaries.
+Upload only the zip to the GitHub Release. Put its SHA-256 hash in the release
+notes. Do not commit the binaries.
 
 ### Linux
 
@@ -231,8 +246,10 @@ Build the AppImage as shown above. The output is:
 - `release/linux/99-ups-monitor.rules`
 - `release/linux/LICENSE`
 
-Upload the AppImage and checksum to the same GitHub Release. Do not commit the
-binary.
+Upload only the AppImage to the same GitHub Release. Put its SHA-256 hash in
+the release notes. Do not commit the binary. Each release must have only these
+two downloadable files: `ups-monitor-windows-x64.zip` and
+`ups-monitor-x86_64.AppImage`.
 
 ## Run
 
@@ -471,7 +488,7 @@ when it is large.
 | `tests/` | Tests. |
 | `scripts/` | Packaging scripts. |
 | `packaging/linux/` | Desktop entry, icons, AppRun, udev rule, and AppImage build script. |
-| `release/` | Publish-ready files. Git ignores the binaries. |
+| `release/` | Publish-ready files. Git ignores the binaries. Releases provide only the AppImage and Windows zip; hashes go in the release notes. |
 | `docs/` | Platform notes. |
 | `target/` | Build output. Git ignores it. |
 

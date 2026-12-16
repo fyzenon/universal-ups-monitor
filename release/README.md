@@ -15,7 +15,8 @@ The script builds the GNU x64 release and writes:
 - `release/windows/ups-monitor.exe`
 - `release/windows/ups-monitor-windows-x64.zip`
 
-Upload the zip to a GitHub Release. Do not commit it.
+Upload only the zip to the GitHub Release. Put its SHA-256 hash in the release
+notes. Do not commit it.
 
 ## Linux
 
@@ -36,6 +37,8 @@ The output is:
 - `release/linux/99-ups-monitor.rules`
 - `release/linux/LICENSE`
 
-Upload the AppImage and checksum to the same GitHub Release. The CI workflow
-is set up to build the AppImage. See `docs/LINUX.md` for permissions and
-testing.
+Upload only the AppImage to the same GitHub Release. Put its SHA-256 hash in
+the release notes. The CI workflow builds the AppImage and attaches it to a
+tagged release. See `docs/LINUX.md` for permissions and testing. Each release
+must have only two downloadable files: `ups-monitor-windows-x64.zip` and
+`ups-monitor-x86_64.AppImage`.

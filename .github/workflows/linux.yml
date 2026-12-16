@@ -129,11 +129,6 @@ jobs:
         with:
           files: |
             release/linux/ups-monitor-x86_64.AppImage
-            release/linux/ups-monitor-x86_64.AppImage.sha256
-            release/linux/README.md
-            release/linux/ups-monitor.conf.example
-            release/linux/99-ups-monitor.rules
-            release/linux/LICENSE
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
