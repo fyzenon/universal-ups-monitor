@@ -16,7 +16,7 @@ use ksni::menu::StandardItem;
 use ksni::{Icon, MenuItem, ToolTip, Tray};
 
 use crate::config::{AppTheme, Config};
-use crate::model::{format_runtime, Field, Summary};
+use crate::model::{Field, Summary};
 use crate::theme::{Rgb, ThemeColors};
 use crate::ui::{Command, Snapshot, TrayState};
 use crate::update::{UpdateEvent, UpdateHandle};
@@ -122,7 +122,7 @@ pub fn run(
     };
     let tray_available = tray_handle.is_some();
     // Do not hide the window when there is no tray icon to reopen it with.
-    let initial_hidden = config.start_minimized && tray_available;
+    let initial_hidden = config.start_with_os && config.start_minimized && tray_available;
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -259,10 +259,20 @@ impl LinuxApp {
 
             if let Some(notice) = notice {
                 self.shutdown_requested = false;
-                self.dialog = Some(if notice.starts_with("Could not") {
-                    Dialog::error("Shutdown", notice)
+                let is_error = notice.starts_with("Could not");
+                let title = if notice.starts_with("Could not shut down")
+                    || notice.starts_with("Could not cancel shutdown")
+                {
+                    "Shutdown error"
+                } else if is_error {
+                    "Monitor error"
                 } else {
-                    Dialog::info("UPS Monitor", notice)
+                    "Universal UPS Monitor"
+                };
+                self.dialog = Some(if is_error {
+                    Dialog::error(title, notice)
+                } else {
+                    Dialog::info(title, notice)
                 });
             } else if failed {
                 self.shutdown_requested = false;
@@ -359,9 +369,11 @@ impl LinuxApp {
         let mut toggle_menu = false;
         let mut toggle_view = false;
         let mut menu_anchor = None;
+        let mut menu_button_rect = None;
         ui.horizontal(|ui| {
             let response = hamburger_button(ui, p, self.menu_open);
             menu_anchor = Some(response.rect.left_bottom() + egui::vec2(0.0, 6.0));
+            menu_button_rect = Some(response.rect);
             if response.clicked() {
                 toggle_menu = true;
             }
@@ -394,11 +406,12 @@ impl LinuxApp {
                 } else {
                     "App Settings"
                 };
-                egui::Area::new(egui::Id::new("ups-monitor-menu"))
+                let mut menu_rect = None;
+                egui::Area::new(egui::Id::unique("ups-monitor-menu"))
                     .order(egui::Order::Foreground)
                     .fixed_pos(pos)
                     .show(&ctx, |ui| {
-                        egui::Frame::new()
+                        let frame = egui::Frame::new()
                             .fill(rgb(p.surface))
                             .stroke(egui::Stroke::new(1.0, rgb(p.border)))
                             .corner_radius(8)
@@ -416,8 +429,17 @@ impl LinuxApp {
                                     toggle_view = true;
                                 }
                             });
+                        menu_rect = Some(frame.response.rect);
                     });
-                if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+                let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+                let clicked_outside = ctx.input(|input| {
+                    input.pointer.any_click()
+                        && input.pointer.interact_pos().is_some_and(|pos| {
+                            !menu_button_rect.is_some_and(|button| button.contains(pos))
+                                && !menu_rect.is_some_and(|menu| menu.contains(pos))
+                        })
+                });
+                if escape || clicked_outside {
                     self.menu_open = false;
                 }
             }
@@ -526,7 +548,7 @@ impl LinuxApp {
                 width,
                 "Runtime remaining",
                 snapshot.map(|s| &s.reading.runtime_seconds),
-                format_runtime,
+                |value| format!("{:.1} min", value as f64 / 60.0),
             );
             metric_card(
                 ui,
@@ -577,7 +599,10 @@ impl LinuxApp {
 
                             detail_label(ui, p, "Last updated");
                             ui.add(egui::Label::new(
-                                egui::RichText::new(crate::logging::now_string(false))
+                                egui::RichText::new(crate::logging::system_time_string(
+                                    reading.read_at,
+                                    false,
+                                ))
                                     .size(14.0)
                                     .strong()
                                     .color(rgb(p.text)),
@@ -715,7 +740,11 @@ impl LinuxApp {
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(8.0);
-            toggle_row(ui, p, &mut self.form.start_with_os, "Start with Linux");
+            let startup_toggle =
+                toggle_row(ui, p, &mut self.form.start_with_os, "Start with Linux");
+            if startup_toggle.changed() && !self.form.start_with_os {
+                self.form.start_minimized = false;
+            }
             let start_with_os = self.form.start_with_os;
             ui.add_enabled_ui(start_with_os, |ui| {
                 toggle_row(
@@ -825,7 +854,7 @@ impl LinuxApp {
                 ui,
                 p,
                 &mut self.form.auto_check_updates,
-                "Automatically check for updates",
+                "Automatically Check For Updates",
             )
             .changed()
             {
@@ -923,7 +952,7 @@ impl LinuxApp {
             ));
             return;
         }
-        self.config.auto_check_updates = enabled;
+        self.config = updated.clone();
         if enabled {
             self.last_update_check = None;
         }
@@ -955,7 +984,11 @@ impl LinuxApp {
     }
 
     fn maybe_auto_update_check(&mut self) {
-        if !self.config.auto_check_updates || self.update_busy || self.pending_shutdown() {
+        if !self.config.auto_check_updates
+            || self.update_busy
+            || self.pending_shutdown()
+            || self.dialog.is_some()
+        {
             return;
         }
         if let Some(last) = self.last_update_check {
@@ -1029,7 +1062,7 @@ impl LinuxApp {
         config.dry_run = !self.form.real_shutdown;
         config.enable_shutdown = self.form.real_shutdown;
         config.start_with_os = self.form.start_with_os;
-        config.start_minimized = self.form.start_minimized;
+        config.start_minimized = self.form.start_with_os && self.form.start_minimized;
         config.auto_check_updates = self.form.auto_check_updates;
         config.debug_logging = self.form.debug_logging;
         config.validate()?;
@@ -1051,12 +1084,15 @@ impl LinuxApp {
             return;
         }
 
+        let was_real = self.config.shutdown_threshold_percent.is_some()
+            && self.config.enable_shutdown
+            && !self.config.dry_run;
         let real = config.shutdown_threshold_percent.is_some()
             && config.enable_shutdown
             && !config.dry_run;
         let startup = config.start_with_os && !self.config.start_with_os;
 
-        if real {
+        if real && !was_real {
             let level = config.shutdown_threshold_percent.unwrap_or(0);
             self.dialog = Some(Dialog::confirm(
                 DialogKind::Danger,
@@ -1071,7 +1107,7 @@ impl LinuxApp {
             self.dialog = Some(Dialog::confirm(
                 DialogKind::Confirm,
                 "Start with Linux?",
-                "UPS Monitor will start when you sign in.\n\nContinue?",
+                "Universal UPS Monitor will start when you sign in.\n\nContinue?",
                 "Continue",
                 DialogAction::Save(config),
             ));
@@ -1081,7 +1117,21 @@ impl LinuxApp {
     }
 
     fn perform_save(&mut self, config: Config) {
-        if let Err(e) = Config::save(&self.config_path, &config) {
+        let startup_changed = config.start_with_os != self.config.start_with_os;
+        let startup_error = if startup_changed {
+            crate::startup::set_enabled(config.start_with_os, &self.config_path).err()
+        } else {
+            None
+        };
+        let mut saved = config;
+        if startup_error.is_some() {
+            saved.start_with_os = self.config.start_with_os;
+            saved.start_minimized = self.config.start_minimized;
+        }
+        if let Err(e) = Config::save(&self.config_path, &saved) {
+            if startup_changed && startup_error.is_none() {
+                let _ = crate::startup::set_enabled(self.config.start_with_os, &self.config_path);
+            }
             self.dialog = Some(Dialog::error(
                 "Settings not saved",
                 format!("Cannot write {}: {e}", self.config_path.display()),
@@ -1089,18 +1139,13 @@ impl LinuxApp {
             return;
         }
 
-        let startup_error = if config.start_with_os != self.config.start_with_os {
-            crate::startup::set_enabled(config.start_with_os, &self.config_path).err()
-        } else {
-            None
-        };
         let previous_auto_check = self.config.auto_check_updates;
-        self.config = config.clone();
-        if config.auto_check_updates && !previous_auto_check {
+        self.config = saved.clone();
+        if saved.auto_check_updates && !previous_auto_check {
             self.last_update_check = None;
         }
-        self.form = Form::from_config(&config);
-        let _ = self.tx.send(Command::SaveConfig(config));
+        self.form = Form::from_config(&saved);
+        let _ = self.tx.send(Command::SaveConfig(saved));
 
         if let Some(e) = startup_error {
             self.dialog = Some(Dialog::error("Startup setting not changed", e));
@@ -1202,6 +1247,10 @@ impl LinuxApp {
                 });
             });
 
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            close = true;
+            action = None;
+        }
         if !close {
             self.dialog = Some(dialog);
         }
@@ -1275,7 +1324,7 @@ impl Form {
             warning: config.shutdown_warning_seconds.to_string(),
             real_shutdown: config.enable_shutdown && !config.dry_run,
             start_with_os: config.start_with_os,
-            start_minimized: config.start_minimized,
+            start_minimized: config.start_with_os && config.start_minimized,
             auto_check_updates: config.auto_check_updates,
             debug_logging: config.debug_logging,
         }
@@ -1369,7 +1418,7 @@ impl Tray for LinuxTray {
     }
 
     fn title(&self) -> String {
-        format!("UPS Monitor - {}", self.state.label())
+        format!("Universal UPS Monitor - {}", self.state.label())
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
@@ -1378,7 +1427,7 @@ impl Tray for LinuxTray {
 
     fn tool_tip(&self) -> ToolTip {
         ToolTip {
-            title: "UPS Monitor".to_string(),
+            title: "Universal UPS Monitor".to_string(),
             description: self.state.label().to_string(),
             ..Default::default()
         }
@@ -1840,6 +1889,18 @@ mod tests {
         assert_eq!(parse_seconds("30", "Warning", 3600), Ok(30));
         assert!(parse_seconds("3601", "Warning", 3600).is_err());
         assert!(parse_seconds("abc", "Warning", 3600).is_err());
+    }
+
+    #[test]
+    fn start_minimized_requires_start_with_os() {
+        let mut config = Config {
+            start_with_os: false,
+            start_minimized: true,
+            ..Default::default()
+        };
+        assert!(!Form::from_config(&config).start_minimized);
+        config.start_with_os = true;
+        assert!(Form::from_config(&config).start_minimized);
     }
 
     #[test]

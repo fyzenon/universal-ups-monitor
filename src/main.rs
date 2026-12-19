@@ -38,6 +38,10 @@ fn real_main() -> Result<(), String> {
                 print_usage();
                 return Ok(());
             }
+            "--version" | "-V" => {
+                println!("Universal UPS Monitor {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
             "--test" => mode = Mode::Test,
             "--once" => mode = Mode::Once,
             "--gui" | "--tray" => mode = Mode::Gui,
@@ -126,18 +130,7 @@ fn real_main() -> Result<(), String> {
             "Poll: {} s, stale after {} s",
             config.poll_interval_seconds, config.stale_after_seconds
         );
-        println!(
-            "Shutdown: {}",
-            if config.shutdown_threshold_percent.is_none() {
-                "disabled (threshold not set)".to_string()
-            } else if config.enable_shutdown && !config.dry_run {
-                "REAL SHUTDOWN ENABLED".to_string()
-            } else if config.dry_run {
-                "dry run".to_string()
-            } else {
-                "disabled (enable_shutdown = false)".to_string()
-            }
-        );
+        println!("Shutdown: {}", shutdown_banner(&config, mode));
         return run(config, mode);
     }
 
@@ -192,9 +185,24 @@ fn real_main() -> Result<(), String> {
     worker_result
 }
 
+fn shutdown_banner(config: &Config, mode: Mode) -> String {
+    if matches!(mode, Mode::Test | Mode::Once) {
+        return "read-only (test and once never shut down)".to_string();
+    }
+    if config.shutdown_threshold_percent.is_none() {
+        "disabled (threshold not set)".to_string()
+    } else if config.enable_shutdown && !config.dry_run {
+        "REAL SHUTDOWN ENABLED".to_string()
+    } else if config.dry_run {
+        "dry run".to_string()
+    } else {
+        "disabled (enable_shutdown = false)".to_string()
+    }
+}
+
 fn print_usage() {
     println!(
-        "ups-monitor {} - USB HID UPS monitor
+        "Universal UPS Monitor {} - USB HID UPS monitor
 
 Usage:
   ups-monitor [--config PATH] [--test | --once | --monitor] [--interval SECONDS] [--log PATH] [--status PATH]
@@ -205,7 +213,7 @@ Modes:
   --tray      same as the default
   --monitor   headless background monitor; writes status and log files when debug logging is on
   --test      print readings every interval (read-only test)
-  --once      print one reading and exit
+  --once      print one reading and exit (read-only)
 
 Options:
   --config PATH   config file (default: ups-monitor.conf if present)
@@ -213,9 +221,53 @@ Options:
   --log PATH      log file path, used when debug logging is on (overrides config)
   --status PATH   status file path, used when debug logging is on (overrides config)
   -h, --help      show this help
+  -V, --version   show the app version
 
 Real shutdown is off by default. Set enable_shutdown = true and dry_run = false
-to enable it. See README.md.",
+to enable it. Test and once modes never start a real shutdown. See README.md.",
         env!("CARGO_PKG_VERSION")
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shutdown_banner_reports_read_only_modes() {
+        let config = Config {
+            shutdown_threshold_percent: Some(20),
+            enable_shutdown: true,
+            dry_run: false,
+            ..Config::default()
+        };
+        assert_eq!(
+            shutdown_banner(&config, Mode::Test),
+            "read-only (test and once never shut down)"
+        );
+        assert_eq!(
+            shutdown_banner(&config, Mode::Once),
+            "read-only (test and once never shut down)"
+        );
+        assert_eq!(shutdown_banner(&config, Mode::Monitor), "REAL SHUTDOWN ENABLED");
+    }
+
+    #[test]
+    fn shutdown_banner_reports_config_states() {
+        let mut config = Config::default();
+        assert_eq!(
+            shutdown_banner(&config, Mode::Monitor),
+            "disabled (threshold not set)"
+        );
+        config.shutdown_threshold_percent = Some(20);
+        config.enable_shutdown = false;
+        config.dry_run = false;
+        assert_eq!(
+            shutdown_banner(&config, Mode::Monitor),
+            "disabled (enable_shutdown = false)"
+        );
+        config.enable_shutdown = true;
+        config.dry_run = true;
+        assert_eq!(shutdown_banner(&config, Mode::Monitor), "dry run");
+    }
 }

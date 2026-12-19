@@ -310,7 +310,7 @@ Linux desktop preference. Theme changes apply at once and are saved. Click
 The **Updates** section has **Automatically Check For Updates** and **Check
 For Updates**. The checkbox saves as soon as you change it. When automatic
 checks are on, the app checks at startup and every 24 hours. When a newer
-release is found, the app downloads it, applies the changes, and restarts. The manual button checks immediately. On Windows
+release is found, the app downloads it, checks it against the release asset SHA-256 digest, applies the changes, and restarts. The manual button checks immediately. On Windows
 the update replaces the program files in the current folder, including
 `ups-monitor.exe`, so that folder must be writable. On Linux the update
 replaces the running AppImage file, so its folder must be writable. User
@@ -331,7 +331,7 @@ immediately trigger again.
 The Windows GUI has no console window. `--test`, `--once`, and `--monitor` keep
 their console output on both platforms.
 
-Read one sample:
+Read one sample (read-only, never triggers a shutdown):
 
 ```bash
 target/release/ups-monitor.exe --once          # Windows
@@ -361,6 +361,8 @@ target/release/ups-monitor.exe --config ups-monitor.conf  # Windows
 ```
 
 `--gui` and `--tray` are accepted as explicit names for the default GUI mode.
+`--version` and `-V` print the app version and exit. Test and once modes are
+read-only and never start or cancel a shutdown.
 
 Only one instance can run at a time. A second launch exits without starting a
 second monitor. On Windows, a second launch brings the existing GUI window to
@@ -383,7 +385,7 @@ the config file's folder.
 | `dry_run` | `true` | Never shut down. When Debug Logging is on, log "would shut down". |
 | `enable_shutdown` | `false` | Explicit switch for real shutdown. Requires `dry_run = false`. |
 | `start_with_os` | `false` | Add a Windows Run entry or a Linux XDG autostart entry. The GUI sets this when you save. `start_with_windows` is accepted as a legacy alias. |
-| `start_minimized` | `false` | Start with only the tray icon. |
+| `start_minimized` | `false` | Start hidden in the tray area when `start_with_os` is on. The GUI sets this when you save. |
 | `auto_check_updates` | `true` | Check GitHub Releases for updates at startup and every 24 hours. A found update is downloaded, applied, and restarted. |
 | `debug_logging` | `false` | Write the log and status files while the app runs. When off, no log or status files are created or written. |
 | `theme` | `system` | App appearance: `light`, `dark`, or `system` (follow the desktop preference). |

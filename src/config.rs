@@ -170,7 +170,11 @@ impl Config {
         );
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, path)
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<(), String> {

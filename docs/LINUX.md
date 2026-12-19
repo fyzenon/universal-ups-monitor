@@ -152,8 +152,9 @@ ${XDG_CONFIG_HOME:-$HOME/.config}/autostart/ups-monitor.desktop
 ```
 
 The entry runs the app with the current config file. **Start minimized to
-tray** makes the next start hide the window. If the tray is unavailable, the
-window stays visible so the app is not left hidden with no way to reopen it.
+tray** (with **Start with Linux** on) makes the next start hide the window. If
+the tray is unavailable, the window stays visible so the app is not left
+hidden with no way to reopen it.
 
 To remove the entry, turn off **Start with Linux** and save, or delete the
 desktop file.
@@ -219,7 +220,8 @@ hardware in this repository yet.
 - [ ] Cancel stops a pending shutdown.
 - [ ] **Start with Linux** writes the autostart entry; the next login starts
       the app.
-- [ ] **Start minimized to tray** opens without a visible window.
+- [ ] **Start minimized to tray** (with **Start with Linux** on) opens
+      without a visible window.
 - [ ] AppImage runs on a clean Ubuntu and Fedora system.
 - [ ] AppImage works on both X11 and Wayland.
 

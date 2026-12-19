@@ -52,7 +52,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, MSG, SW_HIDE, SW_RESTORE, SW_SHOW,
     TPM_BOTTOMALIGN,
     TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
-    WM_DRAWITEM, WM_ERASEBKGND, WM_GETICON, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONUP,
+    WM_DRAWITEM, WM_ERASEBKGND, WM_GETICON, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_NCCREATE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE,
     WM_SIZE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
     WS_EX_DLGMODALFRAME, WS_MINIMIZEBOX, SM_CXSCREEN, SM_CYSCREEN, WS_OVERLAPPED, WS_POPUP,
@@ -734,7 +734,11 @@ impl App {
 
     fn show_window(&self) {
         unsafe {
-            ShowWindow(self.hwnd, SW_SHOW);
+            if IsIconic(self.hwnd) != 0 {
+                ShowWindow(self.hwnd, SW_RESTORE);
+            } else {
+                ShowWindow(self.hwnd, SW_SHOW);
+            }
             SetForegroundWindow(self.hwnd);
         }
     }
@@ -852,13 +856,15 @@ impl App {
         let mut got_snapshot = false;
         let mut notice = None;
         while let Ok(mut snapshot) = self.rx.try_recv() {
-            notice = snapshot.notice.take();
+            if let Some(n) = snapshot.notice.take() {
+                notice = Some(n);
+            }
             self.snapshot = Some(snapshot);
             got_snapshot = true;
         }
         if got_snapshot {
             let update = self.snapshot.as_ref().map(|s| {
-                let mut tip = format!("UPS Monitor - {} ({})", s.tray.label(), s.read_state);
+                let mut tip = format!("Universal UPS Monitor - {} ({})", s.tray.label(), s.read_state);
                 if s.shutdown_pending {
                     tip.push_str(" - shutdown pending");
                 }
@@ -878,7 +884,7 @@ impl App {
         if !self.dialog_open {
             if let Some(n) = self.pending_notice.take() {
                 self.shutting_down.store(false, Ordering::SeqCst);
-                self.alert("UPS Monitor", &n, DialogKind::Warning);
+                self.alert("Universal UPS Monitor", &n, DialogKind::Warning);
             }
         }
     }
@@ -1006,6 +1012,18 @@ impl App {
     fn menu_item_clicked(&mut self) {
         self.show_settings = !self.show_settings;
         self.apply_view();
+    }
+
+    fn close_menu(&mut self) {
+        if !self.menu_open {
+            return;
+        }
+        self.menu_open = false;
+        self.show_control(ID_MENU_ITEM, false);
+        self.invalidate_controls(&[ID_MENU]);
+        unsafe {
+            InvalidateRect(self.hwnd, std::ptr::null(), 0);
+        }
     }
 
     fn back_to_monitor(&mut self) {
@@ -1153,7 +1171,12 @@ impl App {
             );
             return;
         }
-        if c.shutdown_threshold_percent.is_some() && c.enable_shutdown && !c.dry_run {
+        let was_real = self.config.shutdown_threshold_percent.is_some()
+            && self.config.enable_shutdown
+            && !self.config.dry_run;
+        let is_real =
+            c.shutdown_threshold_percent.is_some() && c.enable_shutdown && !c.dry_run;
+        if is_real && !was_real {
             let level = c.shutdown_threshold_percent.unwrap_or(0);
             let message = format!(
                 "Windows will shut down automatically when the battery charge is at or below {level}%.\n\nContinue?"
@@ -1167,7 +1190,21 @@ impl App {
                 return;
             }
         }
-        if let Err(e) = Config::save(&self.config_path, &c) {
+        let startup_changed = c.start_with_os != self.config.start_with_os;
+        let startup_error = if startup_changed {
+            crate::startup::set_enabled(c.start_with_os, &self.config_path).err()
+        } else {
+            None
+        };
+        let mut saved = c;
+        if startup_error.is_some() {
+            saved.start_with_os = self.config.start_with_os;
+            saved.start_minimized = self.config.start_minimized;
+        }
+        if let Err(e) = Config::save(&self.config_path, &saved) {
+            if startup_changed && startup_error.is_none() {
+                let _ = crate::startup::set_enabled(self.config.start_with_os, &self.config_path);
+            }
             self.alert(
                 "Settings not saved",
                 &format!("Cannot write {}: {e}", self.config_path.display()),
@@ -1175,17 +1212,12 @@ impl App {
             );
             return;
         }
-        let startup_error = if c.start_with_os != self.config.start_with_os {
-            crate::startup::set_enabled(c.start_with_os, &self.config_path).err()
-        } else {
-            None
-        };
         let previous_auto_check = self.config.auto_check_updates;
-        self.config = c.clone();
-        if c.auto_check_updates && !previous_auto_check {
+        self.config = saved.clone();
+        if saved.auto_check_updates && !previous_auto_check {
             self.last_update_check = None;
         }
-        let _ = self.tx.send(Command::SaveConfig(c));
+        let _ = self.tx.send(Command::SaveConfig(saved));
         self.load_form();
         if let Some(e) = startup_error {
             self.alert("Startup setting not changed", &e, DialogKind::Error);
@@ -1212,9 +1244,17 @@ impl App {
             );
             return;
         }
+        let warning = self.config.shutdown_warning_seconds;
+        let message = if warning == 0 {
+            "Windows will shut down immediately.\n\nContinue?".to_string()
+        } else {
+            format!(
+                "Windows will shut down after a {warning}-second warning period.\n\nContinue?"
+            )
+        };
         if self.confirm(
             "Shut down Windows now?",
-            "Windows will shut down after the warning period.\n\nContinue?",
+            &message,
             "Shut down",
             DialogKind::Danger,
         ) {
@@ -1368,7 +1408,7 @@ impl App {
     }
 
     fn maybe_auto_update_check(&mut self) {
-        if !self.config.auto_check_updates || self.update_busy {
+        if !self.config.auto_check_updates || self.update_busy || self.dialog_open {
             return;
         }
         if let Some(last) = self.last_update_check {
@@ -1568,7 +1608,10 @@ pub fn run(
         app.apply_view();
         app.load_form();
         app.update_pending_controls();
-        if !app.set_tray(TrayState::NotConnected, "UPS Monitor - waiting for UPS") {
+        if !app.set_tray(
+            TrayState::NotConnected,
+            "Universal UPS Monitor - waiting for UPS",
+        ) {
             return Err(format!(
                 "Shell_NotifyIconW failed (Windows error {})",
                 GetLastError()
@@ -1665,7 +1708,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
     add_button(ID_THEME_LIGHT, "Light", ownerdraw);
     add_button(ID_THEME_DARK, "Dark", ownerdraw);
     add_button(ID_THEME_SYSTEM, "System", ownerdraw);
-    add_button(ID_UPDATE_AUTO, "Automatically check for updates", ownerdraw);
+    add_button(ID_UPDATE_AUTO, "Automatically Check For Updates", ownerdraw);
     add_button(ID_UPDATE_CHECK, "Check For Updates", ownerdraw);
     add_button(ID_DEBUG_LOGGING, "Debug Logging", ownerdraw);
     add_button(ID_BACK, "Back to Monitor", ownerdraw);
@@ -1827,7 +1870,7 @@ unsafe extern "system" fn main_proc(
             );
             if !app.dialog_open {
                 if let Some(n) = app.pending_notice.take() {
-                    app.alert("UPS Monitor", &n, DialogKind::Warning);
+                    app.alert("Universal UPS Monitor", &n, DialogKind::Warning);
                 }
             }
             0
@@ -1841,8 +1884,15 @@ unsafe extern "system" fn main_proc(
             }
             0
         }
+        WM_LBUTTONDOWN => {
+            app.close_menu();
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as usize;
+            if app.menu_open && id != ID_MENU && id != ID_MENU_ITEM {
+                app.close_menu();
+            }
             match id {
                 ID_OPEN => app.show_window(),
                 ID_CHECK_UPDATES => app.tray_check_updates(),
@@ -2194,7 +2244,7 @@ fn draw_monitor_page(c: &Canvas, app: &App, w: i32, h: i32) {
             if output_ok { p.text } else { p.muted },
         );
 
-        let updated = crate::logging::now_string(false);
+        let updated = crate::logging::system_time_string(reading.read_at, false);
         let time = updated.split(' ').nth(1).unwrap_or(&updated).to_string();
         let (auto_text, auto_color) = if snapshot.auto_shutdown {
             ("Armed", p.text)
@@ -2551,7 +2601,7 @@ unsafe fn draw_owned_button(app: &App, dis: &DRAWITEMSTRUCT) -> LRESULT {
             &p,
             bounds,
             app.fonts.label,
-            "Automatically check for updates",
+            "Automatically Check For Updates",
             app.auto_check_updates,
             disabled,
         ),
@@ -3148,7 +3198,7 @@ pub fn show_error(text: &str) {
         MessageBoxW(
             std::ptr::null_mut(),
             wide(text).as_ptr(),
-            wide("UPS Monitor").as_ptr(),
+            wide("Universal UPS Monitor").as_ptr(),
             MB_OK | MB_ICONERROR,
         );
     }

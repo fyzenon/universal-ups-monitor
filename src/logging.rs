@@ -1,6 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// A local wall-clock time without a platform-specific type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,48 +15,79 @@ pub struct LocalTime {
     pub millis: u16,
 }
 
-#[cfg(windows)]
-pub fn local_now() -> LocalTime {
-    use windows_sys::Win32::Foundation::SYSTEMTIME;
-    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-
-    unsafe {
-        let mut st: SYSTEMTIME = std::mem::zeroed();
-        GetLocalTime(&mut st);
-        LocalTime {
-            year: st.wYear,
-            month: st.wMonth,
-            day: st.wDay,
-            hour: st.wHour,
-            minute: st.wMinute,
-            second: st.wSecond,
-            millis: st.wMilliseconds,
-        }
+fn epoch_local_time() -> LocalTime {
+    LocalTime {
+        year: 1970,
+        month: 1,
+        day: 1,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        millis: 0,
     }
 }
 
-#[cfg(target_os = "linux")]
-pub fn local_now() -> LocalTime {
-    use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+pub fn local_from_system_time(time: SystemTime) -> LocalTime {
+    use std::time::UNIX_EPOCH;
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
 
-    let now = SystemTime::now();
-    let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FileTimeToLocalFileTime(lp_file_time: *const FileTime, lp_local: *mut FileTime) -> i32;
+        fn FileTimeToSystemTime(lp_file_time: *const FileTime, lp_system_time: *mut SYSTEMTIME) -> i32;
+    }
+
+    let since_epoch = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    // Windows FILETIME counts 100 ns intervals from 1601-01-01.
+    let intervals = (since_epoch.as_secs() + 11_644_473_600) * 10_000_000
+        + since_epoch.subsec_nanos() as u64 / 100;
+    let utc = FileTime {
+        low: intervals as u32,
+        high: (intervals >> 32) as u32,
+    };
+    unsafe {
+        let mut local = FileTime { low: 0, high: 0 };
+        let mut st: SYSTEMTIME = std::mem::zeroed();
+        if FileTimeToLocalFileTime(&utc, &mut local) != 0
+            && FileTimeToSystemTime(&local, &mut st) != 0
+        {
+            return LocalTime {
+                year: st.wYear,
+                month: st.wMonth,
+                day: st.wDay,
+                hour: st.wHour,
+                minute: st.wMinute,
+                second: st.wSecond,
+                millis: st.wMilliseconds,
+            };
+        }
+    }
+    epoch_local_time()
+}
+
+#[cfg(windows)]
+pub fn local_now() -> LocalTime {
+    local_from_system_time(SystemTime::now())
+}
+
+#[cfg(target_os = "linux")]
+pub fn local_from_system_time(time: SystemTime) -> LocalTime {
+    use std::time::UNIX_EPOCH;
+
+    let since_epoch = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     let time = since_epoch.as_secs() as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let result = unsafe { libc::localtime_r(&time, &mut tm) };
-
     if result.is_null() {
-        return LocalTime {
-            year: 1970,
-            month: 1,
-            day: 1,
-            hour: 0,
-            minute: 0,
-            second: 0,
-            millis: 0,
-        };
+        return epoch_local_time();
     }
-
     LocalTime {
         year: (tm.tm_year + 1900) as u16,
         month: (tm.tm_mon + 1) as u16,
@@ -65,6 +97,21 @@ pub fn local_now() -> LocalTime {
         second: tm.tm_sec as u16,
         millis: since_epoch.subsec_millis() as u16,
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn local_now() -> LocalTime {
+    local_from_system_time(SystemTime::now())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn local_from_system_time(_time: SystemTime) -> LocalTime {
+    epoch_local_time()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn local_now() -> LocalTime {
+    local_from_system_time(SystemTime::now())
 }
 
 pub fn format_local(st: &LocalTime, millis: bool) -> String {
@@ -83,6 +130,10 @@ pub fn format_local(st: &LocalTime, millis: bool) -> String {
 
 pub fn now_string(millis: bool) -> String {
     format_local(&local_now(), millis)
+}
+
+pub fn system_time_string(time: SystemTime, millis: bool) -> String {
+    format_local(&local_from_system_time(time), millis)
 }
 
 pub struct Logger {
@@ -158,6 +209,13 @@ mod tests {
         };
         assert_eq!(format_local(&time, true), "2026-01-02 03:04:05.006");
         assert_eq!(format_local(&time, false), "2026-01-02 03:04:05");
+    }
+
+    #[test]
+    fn system_time_formats_recent_year() {
+        let text = system_time_string(SystemTime::now(), false);
+        let year: u16 = text[..4].parse().unwrap();
+        assert!(year >= 2024, "unexpected formatted time: {text}");
     }
 
     #[test]

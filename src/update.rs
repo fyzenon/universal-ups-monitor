@@ -27,6 +27,7 @@ const ASSET_NAME: &str = "ups-monitor-x86_64.AppImage";
 pub struct ReleaseInfo {
     pub version: String,
     pub download_url: String,
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,11 +96,12 @@ fn parse_release_json(json: &str) -> Result<ReleaseInfo, String> {
         .ok_or_else(|| "the release has no version tag".to_string())?;
     let version = clean_version(&tag)
         .ok_or_else(|| format!("the release version is not valid: {tag}"))?;
-    let download_url = find_asset_url(json, ASSET_NAME)
+    let (download_url, sha256) = find_asset(json, ASSET_NAME)
         .ok_or_else(|| format!("the release has no {ASSET_NAME} download"))?;
     Ok(ReleaseInfo {
         version,
         download_url,
+        sha256,
     })
 }
 
@@ -196,25 +198,220 @@ fn string_value(rest: &str) -> Option<(String, usize)> {
     None
 }
 
-fn find_asset_url(json: &str, asset_name: &str) -> Option<String> {
-    let needle = "\"browser_download_url\"";
-    let suffix = format!("/{asset_name}");
-    let mut offset = 0;
-    while let Some(found) = json[offset..].find(needle) {
-        let key_start = offset + found;
-        let rest = &json[key_start + needle.len()..];
-        if let Some(after_colon) = rest.trim_start().strip_prefix(':') {
-            if let Some((url, used)) = string_value(after_colon) {
-                if url.ends_with(&suffix) {
-                    return Some(url);
+fn find_asset(json: &str, asset_name: &str) -> Option<(String, Option<String>)> {
+    let bytes = json.as_bytes();
+    let key = "\"assets\"";
+    let mut search = 0;
+    while let Some(found) = json[search..].find(key) {
+        let key_start = search + found;
+        search = key_start + key.len();
+        let after_key = &json[key_start + key.len()..];
+        let trimmed_key = after_key.trim_start();
+        let Some(colon) = trimmed_key.strip_prefix(':') else {
+            continue;
+        };
+        let after_colon = colon.trim_start();
+        let array_start = key_start
+            + key.len()
+            + (after_key.len() - trimmed_key.len())
+            + 1
+            + (colon.len() - after_colon.len());
+        if bytes.get(array_start) != Some(&b'[') {
+            continue;
+        }
+        let Some(array_end) = matching_delimiter(json, array_start, b'[', b']') else {
+            continue;
+        };
+        let suffix = format!("/{asset_name}");
+        let mut i = array_start + 1;
+        while i < array_end {
+            match bytes[i] {
+                b'"' => i = skip_json_string(bytes, i)?,
+                b'{' => {
+                    let obj_end = matching_delimiter(json, i, b'{', b'}')?;
+                    let object = &json[i..=obj_end];
+                    if json_field(object, "name").as_deref() == Some(asset_name) {
+                        if let Some(url) = json_field(object, "browser_download_url") {
+                            if url.ends_with(&suffix) {
+                                let sha256 = json_field(object, "digest")
+                                    .and_then(|digest| normalize_sha256(&digest));
+                                return Some((url, sha256));
+                            }
+                        }
+                    }
+                    i = obj_end + 1;
                 }
-                offset = key_start + needle.len() + (rest.len() - rest.trim_start().len()) + 1 + used;
-                continue;
+                _ => i += 1,
             }
         }
-        offset = key_start + needle.len();
     }
     None
+}
+
+fn skip_json_string(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn matching_delimiter(text: &str, open_index: usize, open: u8, close: u8) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if bytes.get(open_index) != Some(&open) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = open_index;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i = skip_json_string(bytes, i)?;
+                continue;
+            }
+            b if b == open => depth += 1,
+            b if b == close => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn normalize_sha256(value: &str) -> Option<String> {
+    let (algorithm, digest) = value.trim().split_once(':')?;
+    if !algorithm.eq_ignore_ascii_case("sha256") {
+        return None;
+    }
+    let digest = digest.trim();
+    if digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(digest.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut state: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity(data.len() + 72);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (index, word) in w.iter_mut().take(16).enumerate() {
+            let offset = index * 4;
+            *word = u32::from_be_bytes([
+                chunk[offset],
+                chunk[offset + 1],
+                chunk[offset + 2],
+                chunk[offset + 3],
+            ]);
+        }
+        for index in 16..64 {
+            let s0 = w[index - 15].rotate_right(7)
+                ^ w[index - 15].rotate_right(18)
+                ^ (w[index - 15] >> 3);
+            let s1 = w[index - 2].rotate_right(17)
+                ^ w[index - 2].rotate_right(19)
+                ^ (w[index - 2] >> 10);
+            w[index] = w[index - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[index - 7])
+                .wrapping_add(s1);
+        }
+
+        let mut a = state[0];
+        let mut b = state[1];
+        let mut c = state[2];
+        let mut d = state[3];
+        let mut e = state[4];
+        let mut f = state[5];
+        let mut g = state[6];
+        let mut h = state[7];
+        for round in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let choice = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(choice)
+                .wrapping_add(K[round])
+                .wrapping_add(w[round]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let majority = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(majority);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+        state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g);
+        state[7] = state[7].wrapping_add(h);
+    }
+
+    let mut out = String::with_capacity(64);
+    for word in state {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{word:08x}");
+    }
+    out
+}
+
+fn verify_update(path: &Path, info: &ReleaseInfo) -> Result<(), String> {
+    let expected = info
+        .sha256
+        .as_deref()
+        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or_else(|| "the update has no valid SHA-256 digest".to_string())?;
+    let data = fs::read(path)
+        .map_err(|e| format!("cannot read the downloaded update: {e}"))?;
+    let actual = sha256_hex(&data);
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err("the downloaded update failed its SHA-256 check".to_string());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -390,6 +587,7 @@ fn prepare_update(info: &ReleaseInfo) -> Result<PreparedUpdate, String> {
     let result = (|| {
         let archive = root.join("update.zip");
         download_to_file(&info.download_url, &archive)?;
+        verify_update(&archive, info)?;
         let staging = root.join("staging");
         fs::create_dir_all(&staging)
             .map_err(|e| format!("cannot create the update staging folder: {e}"))?;
@@ -680,6 +878,10 @@ fn prepare_update(info: &ReleaseInfo) -> Result<PreparedUpdate, String> {
         let _ = fs::remove_file(&staged);
         return Err(e);
     }
+    if let Err(e) = verify_update(&staged, info) {
+        let _ = fs::remove_file(&staged);
+        return Err(e);
+    }
     if let Err(e) = verify_elf(&staged) {
         let _ = fs::remove_file(&staged);
         return Err(e);
@@ -730,9 +932,11 @@ fn linux_update_script(
     script.push_str("  i=$((i + 1))\n");
     script.push_str("done\n");
     script.push_str(&format!(
-        "mv -f {} {} 2>/dev/null\n",
+        "i=0\nmoved=0\nwhile [ \"$i\" -lt 20 ]; do\n  if mv -f {} {} 2>/dev/null; then moved=1; break; fi\n  sleep 0.25\n  i=$((i + 1))\ndone\nif [ \"$moved\" -ne 1 ]; then\n  rm -f -- {}\n  rm -f -- {}\n  exit 1\nfi\n",
         sh_quote(&staged.to_string_lossy()),
-        sh_quote(&target.to_string_lossy())
+        sh_quote(&target.to_string_lossy()),
+        sh_quote(&staged.to_string_lossy()),
+        sh_quote(&helper.to_string_lossy())
     ));
     script.push_str(&format!(
         "cd {} 2>/dev/null || true\n",
@@ -804,18 +1008,125 @@ mod tests {
         let json = r#"{
             "tag_name": "v0.2.0",
             "assets": [
-                {"name": "ups-monitor-windows-x64.zip", "browser_download_url": "https://example.com/ups-monitor-windows-x64.zip"},
-                {"name": "ups-monitor-x86_64.AppImage", "browser_download_url": "https://example.com/ups-monitor-x86_64.AppImage"}
+                {
+                    "name": "ups-monitor-windows-x64.zip",
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "browser_download_url": "https://example.com/ups-monitor-windows-x64.zip"
+                },
+                {
+                    "name": "ups-monitor-x86_64.AppImage",
+                    "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "browser_download_url": "https://example.com/ups-monitor-x86_64.AppImage"
+                }
             ]
         }"#;
         let info = parse_release_json(json).unwrap();
         assert_eq!(info.version, "0.2.0");
         #[cfg(windows)]
-        assert!(info
-            .download_url
-            .ends_with("ups-monitor-windows-x64.zip"));
+        {
+            assert!(info
+                .download_url
+                .ends_with("ups-monitor-windows-x64.zip"));
+            assert_eq!(info.sha256.as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        }
         #[cfg(target_os = "linux")]
-        assert!(info.download_url.ends_with("ups-monitor-x86_64.AppImage"));
+        {
+            assert!(info.download_url.ends_with("ups-monitor-x86_64.AppImage"));
+            assert_eq!(info.sha256.as_deref(), Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+        }
+    }
+
+    #[test]
+    fn accepts_missing_asset_digest() {
+        let json = r#"{
+            "tag_name": "v0.2.0",
+            "assets": [
+                {"name": "ups-monitor-windows-x64.zip", "browser_download_url": "https://example.com/ups-monitor-windows-x64.zip"},
+                {"name": "ups-monitor-x86_64.AppImage", "browser_download_url": "https://example.com/ups-monitor-x86_64.AppImage"}
+            ]
+        }"#;
+        assert_eq!(parse_release_json(json).unwrap().sha256, None);
+    }
+
+    #[test]
+    fn sha256_matches_known_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn verifies_downloaded_file_hash() {
+        let path = unique_temp_path("sha", "bin");
+        fs::write(&path, b"abc").unwrap();
+        let good = ReleaseInfo {
+            version: "0.4.0".to_string(),
+            download_url: "https://example.com/update".to_string(),
+            sha256: Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_string()),
+        };
+        assert!(verify_update(&path, &good).is_ok());
+        let bad = ReleaseInfo {
+            sha256: Some("00".repeat(32)),
+            ..good.clone()
+        };
+        assert!(verify_update(&path, &bad).is_err());
+        let unchecked = ReleaseInfo {
+            sha256: None,
+            ..good.clone()
+        };
+        assert!(verify_update(&path, &unchecked).is_err());
+        let malformed = ReleaseInfo {
+            sha256: Some("not-a-digest".to_string()),
+            ..good
+        };
+        assert!(verify_update(&path, &malformed).is_err());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn validates_sha256_digest_format() {
+        let upper = "A".repeat(64);
+        assert_eq!(
+            normalize_sha256(&format!("SHA256:{upper}")),
+            Some("a".repeat(64))
+        );
+        assert_eq!(
+            normalize_sha256("sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string())
+        );
+        assert_eq!(normalize_sha256(&format!("sha512:{upper}")), None);
+        assert_eq!(normalize_sha256("sha256:1234"), None);
+        assert_eq!(normalize_sha256(&format!("sha256:{}", "z".repeat(64))), None);
+        assert_eq!(normalize_sha256("not-a-digest"), None);
+    }
+
+    #[test]
+    fn sha256_handles_padding_boundaries() {
+        assert_eq!(
+            sha256_hex(&[b'a'; 55]),
+            "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"
+        );
+        assert_eq!(
+            sha256_hex(&[b'a'; 56]),
+            "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"
+        );
+        assert_eq!(
+            sha256_hex(&[b'a'; 63]),
+            "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34"
+        );
+        assert_eq!(
+            sha256_hex(&[b'a'; 64]),
+            "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"
+        );
+        assert_eq!(
+            sha256_hex(&[b'a'; 65]),
+            "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0"
+        );
     }
 
     #[test]
@@ -969,6 +1280,7 @@ mod tests {
         );
         download_to_file(&info.download_url, &asset).unwrap();
         assert!(fs::metadata(&asset).unwrap().len() > 100_000);
+        verify_update(&asset, &info).unwrap();
         let _ = fs::remove_file(&asset);
     }
 
@@ -984,8 +1296,56 @@ mod tests {
             Path::new("/tmp/helper.sh"),
         );
         assert!(script.contains("parent_pid=42"));
+        assert!(script.contains("moved=0"));
         assert!(script.contains("mv -f '/home/me/ups-monitor.AppImage.update' '/home/me/ups-monitor.AppImage'"));
+        assert!(script.contains("if [ \"$moved\" -ne 1 ]; then"));
+        assert!(script.contains("rm -f -- '/home/me/ups-monitor.AppImage.update'"));
+        assert!(script.contains("rm -f -- '/tmp/helper.sh'"));
+        assert!(script.contains("exit 1"));
         assert!(script.contains("nohup '/home/me/ups-monitor.AppImage' '--config' 'my conf'"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn helper_script_cleans_up_when_replace_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ups-monitor-update-fail-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        let target = dir.join("ups-monitor.AppImage");
+        let staged = dir.join(".ups-monitor-update-fail.AppImage");
+        let marker = dir.join("restarted.txt");
+        let marker_q = sh_quote(&marker.to_string_lossy());
+        fs::write(
+            &target,
+            format!("#!/bin/sh\nprintf restarted > {marker_q}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&staged, "new").unwrap();
+        for (name, body) in [("mv", "#!/bin/sh\nexit 1\n"), ("sleep", "#!/bin/sh\nexit 0\n")] {
+            let path = dir.join("bin").join(name);
+            fs::write(&path, body).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let helper = dir.join("helper.sh");
+        let script = linux_update_script(999_999_999, &staged, &target, &dir, &[], &helper);
+        fs::write(&helper, script).unwrap();
+        let path_env = format!("{}:/usr/bin:/bin", dir.join("bin").display());
+        let status = Command::new("sh")
+            .arg(&helper)
+            .env("PATH", path_env)
+            .status()
+            .unwrap();
+        assert!(!status.success(), "helper should fail when mv keeps failing");
+        assert!(!marker.is_file(), "helper must not launch the old AppImage");
+        assert!(!staged.exists(), "helper should remove the staged update");
+        assert!(!helper.exists(), "helper should remove itself");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(target_os = "linux")]

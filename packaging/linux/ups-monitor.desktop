@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=UPS Monitor
+Name=Universal UPS Monitor
 GenericName=UPS monitor
 Comment=Monitor a USB HID UPS
 Exec=ups-monitor

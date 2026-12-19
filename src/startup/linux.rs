@@ -71,7 +71,7 @@ fn desktop_entry(exe: &Path, config: &Path) -> Result<String, String> {
     Ok(format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=UPS Monitor\n\
+         Name=Universal UPS Monitor\n\
          Comment=Monitor a USB HID UPS\n\
          Icon=ups-monitor\n\
          Exec={exec}\n\
@@ -114,7 +114,7 @@ mod tests {
         .unwrap();
 
         assert!(entry.contains("Type=Application"));
-        assert!(entry.contains("Name=UPS Monitor"));
+        assert!(entry.contains("Name=Universal UPS Monitor"));
         assert!(entry.contains("Terminal=false"));
         assert!(entry.contains("X-GNOME-Autostart-enabled=true"));
         assert!(entry.contains(

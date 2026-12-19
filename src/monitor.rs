@@ -49,7 +49,7 @@ pub fn evaluate(
 
     let threshold = match config.shutdown_threshold_percent {
         Some(t) => t,
-        None => return Decision::None,
+        None => return cancel_if_pending(state, "automatic shutdown disabled"),
     };
 
     if reading.is_complete() {
@@ -149,6 +149,25 @@ fn cancel_if_pending(state: &mut State, reason: &str) -> Decision {
         }
     } else {
         Decision::None
+    }
+}
+
+/// Test and one-shot modes are read-only: they report what would happen but
+/// never start or cancel a real shutdown.
+pub fn evaluate_for_mode(
+    mode: Mode,
+    config: &Config,
+    state: &mut State,
+    reading: &Reading,
+    now: SystemTime,
+) -> Decision {
+    if matches!(mode, Mode::Test | Mode::Once) {
+        let mut read_only = config.clone();
+        read_only.enable_shutdown = false;
+        read_only.dry_run = true;
+        evaluate(&read_only, state, reading, now)
+    } else {
+        evaluate(config, state, reading, now)
     }
 }
 
@@ -420,7 +439,7 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
             }
         }
 
-        let decision = evaluate(&config, &mut state, &reading, now);
+        let decision = evaluate_for_mode(mode, &config, &mut state, &reading, now);
 
         if config.debug_logging && logger.is_enabled() {
             let status = render_status(&config, &state, &reading, &read_state);
@@ -650,6 +669,74 @@ fn shutdown_description(config: &Config) -> String {
 fn write_status(path: &Path, text: &str) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading(ac: bool, charge: u8) -> Reading {
+        Reading {
+            device: DeviceInfo::unknown("test"),
+            read_at: SystemTime::now(),
+            ac_present: Field::available(ac, "test"),
+            on_battery: Field::available(!ac, "test"),
+            charge_percent: Field::available(charge, "test"),
+            runtime_seconds: Field::unavailable("missing"),
+            input_voltage: Field::unavailable("missing"),
+            output_voltage: Field::unavailable("missing"),
+            load_percent: Field::unavailable("missing"),
+        }
+    }
+
+    #[test]
+    fn test_and_once_modes_never_request_a_real_shutdown() {
+        let config = Config {
+            shutdown_threshold_percent: Some(20),
+            enable_shutdown: true,
+            dry_run: false,
+            ..Config::default()
+        };
+        config.validate().unwrap();
+        let now = SystemTime::now();
+        let low = reading(false, 10);
+
+        for mode in [Mode::Test, Mode::Once] {
+            let mut state = State::default();
+            assert!(matches!(
+                evaluate_for_mode(mode, &config, &mut state, &low, now),
+                Decision::WouldShutdown { .. }
+            ));
+        }
+        for mode in [Mode::Monitor, Mode::Gui] {
+            let mut state = State::default();
+            assert!(matches!(
+                evaluate_for_mode(mode, &config, &mut state, &low, now),
+                Decision::Shutdown { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn disabling_threshold_cancels_pending_delay() {
+        let now = SystemTime::now();
+        let mut state = State::default();
+        let low = reading(false, 10);
+        assert_eq!(
+            evaluate(&Config { shutdown_threshold_percent: Some(20), shutdown_delay_seconds: 60, ..Config::default() }, &mut state, &low, now),
+            Decision::None
+        );
+        assert!(state.pending_since.is_some());
+        let disabled = Config { shutdown_threshold_percent: None, shutdown_delay_seconds: 60, ..Config::default() };
+        assert_eq!(
+            evaluate(&disabled, &mut state, &low, now + Duration::from_secs(1)),
+            Decision::Cancel { reason: "automatic shutdown disabled".to_string() }
+        );
+        assert!(state.pending_since.is_none());
+    }
 }

@@ -4,7 +4,7 @@
 mod platform {
     use std::ptr::null;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, SetLastError, ERROR_ALREADY_EXISTS, HANDLE};
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
     const MUTEX_NAME: &str = "Local\\ups-monitor-single-instance";
@@ -24,6 +24,7 @@ mod platform {
     pub fn acquire() -> Result<Option<Guard>, String> {
         unsafe {
             let name = wide(MUTEX_NAME);
+            SetLastError(0);
             let handle = CreateMutexW(null(), 0, name.as_ptr());
             if handle.is_null() {
                 return Err(format!(

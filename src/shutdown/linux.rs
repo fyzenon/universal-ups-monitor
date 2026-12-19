@@ -53,17 +53,18 @@ pub fn abort() -> Result<(), String> {
 }
 
 fn shutdown_command() -> Command {
-    for path in [
+    let program = [
         "/usr/sbin/shutdown",
         "/sbin/shutdown",
         "/usr/bin/shutdown",
         "/bin/shutdown",
-    ] {
-        if std::path::Path::new(path).is_file() {
-            return Command::new(path);
-        }
-    }
-    Command::new("shutdown")
+    ]
+    .into_iter()
+    .find(|path| std::path::Path::new(path).is_file())
+    .unwrap_or("shutdown");
+    let mut command = Command::new(program);
+    command.env("LC_ALL", "C");
+    command
 }
 
 fn shutdown_message(reason: &str, warning_seconds: u64) -> String {
