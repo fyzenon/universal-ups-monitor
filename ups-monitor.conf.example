@@ -32,7 +32,8 @@ enable_shutdown = false
 
 # Start the app when you sign in. start_minimized starts hidden in the tray
 # area when start_with_os is also on. The GUI edits these too. Windows writes
-# a current-user Run entry; Linux writes an XDG autostart entry.
+# a current-user Run entry that starts ups-monitor.exe directly; Linux writes
+# an XDG autostart entry.
 # start_with_windows is accepted as a legacy name for start_with_os.
 start_with_os = false
 start_minimized = false

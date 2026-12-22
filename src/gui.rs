@@ -1498,6 +1498,9 @@ pub fn run(
     rx: Receiver<Snapshot>,
     shutting_down: Arc<AtomicBool>,
 ) -> Result<(), String> {
+    if config.start_with_os {
+        let _ = crate::startup::refresh(&config_path);
+    }
     unsafe {
         let hinstance = GetModuleHandleW(std::ptr::null());
 

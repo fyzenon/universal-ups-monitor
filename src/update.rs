@@ -438,6 +438,7 @@ fn update_root() -> PathBuf {
     ))
 }
 
+#[cfg(not(windows))]
 fn short_error(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let text = text.trim();
@@ -449,98 +450,327 @@ fn short_error(bytes: &[u8]) -> String {
 }
 
 struct PreparedUpdate {
+    #[cfg(any(windows, target_os = "linux"))]
     helper: PathBuf,
+    #[cfg(windows)]
+    root: PathBuf,
+    #[cfg(windows)]
+    staging: PathBuf,
+    #[cfg(windows)]
+    exe: PathBuf,
+    #[cfg(windows)]
+    cwd: PathBuf,
+    #[cfg(windows)]
+    args: Vec<String>,
 }
 
 impl PreparedUpdate {
     fn launch(self) -> Result<(), String> {
-        launch_helper(&self.helper)
+        #[cfg(windows)]
+        {
+            launch_helper(&self)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            launch_helper(&self.helper)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            let _ = self;
+            Err("automatic updates are not supported on this platform".to_string())
+        }
+    }
+}
+
+#[cfg(windows)]
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+struct InternetHandle(*mut std::ffi::c_void);
+
+#[cfg(windows)]
+impl Drop for InternetHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                windows_sys::Win32::Networking::WinHttp::WinHttpCloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn winhttp_error(action: &str) -> String {
+    let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+    format!("{action} (Windows error {code})")
+}
+
+#[cfg(windows)]
+struct HttpResponse {
+    request: InternetHandle,
+    _connect: InternetHandle,
+    _session: InternetHandle,
+}
+
+#[cfg(windows)]
+impl HttpResponse {
+    fn open(url: &str, receive_timeout_ms: i32) -> Result<Self, String> {
+        use windows_sys::Win32::Networking::WinHttp::{
+            WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpReceiveResponse,
+            WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
+            WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
+        };
+
+        let (secure, rest) = if let Some(rest) = url.strip_prefix("https://") {
+            (true, rest)
+        } else if let Some(rest) = url.strip_prefix("http://") {
+            (false, rest)
+        } else {
+            return Err(format!("unsupported update URL: {url}"));
+        };
+        let (authority, path) = match rest.find('/') {
+            Some(index) => (&rest[..index], &rest[index..]),
+            None => (rest, "/"),
+        };
+        if authority.is_empty() {
+            return Err(format!("invalid update URL: {url}"));
+        }
+        let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+            let (host, after) = bracketed
+                .split_once(']')
+                .ok_or_else(|| format!("invalid update URL: {url}"))?;
+            let port = match after.strip_prefix(':') {
+                Some(port) => port
+                    .parse::<u16>()
+                    .map_err(|_| format!("invalid update URL port: {url}"))?,
+                None => {
+                    if secure {
+                        443
+                    } else {
+                        80
+                    }
+                }
+            };
+            (host.to_string(), port)
+        } else if let Some((host, port)) = authority.rsplit_once(':') {
+            let port = port
+                .parse::<u16>()
+                .map_err(|_| format!("invalid update URL port: {url}"))?;
+            (host.to_string(), port)
+        } else {
+            (
+                authority.to_string(),
+                if secure {
+                    443
+                } else {
+                    80
+                },
+            )
+        };
+
+        let agent = wide(&format!("ups-monitor/{CURRENT_VERSION}"));
+        let mut session = unsafe {
+            WinHttpOpen(
+                agent.as_ptr(),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            )
+        };
+        if session.is_null() {
+            session = unsafe {
+                WinHttpOpen(
+                    agent.as_ptr(),
+                    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                )
+            };
+        }
+        if session.is_null() {
+            return Err(winhttp_error("cannot start the update download"));
+        }
+        let session = InternetHandle(session);
+        if unsafe {
+            WinHttpSetTimeouts(session.0, 10_000, 15_000, 30_000, receive_timeout_ms)
+        } == 0
+        {
+            return Err(winhttp_error("cannot set update timeouts"));
+        }
+
+        let host = wide(&host);
+        let connect = unsafe { WinHttpConnect(session.0, host.as_ptr(), port, 0) };
+        if connect.is_null() {
+            return Err(winhttp_error("cannot connect for the update"));
+        }
+        let connect = InternetHandle(connect);
+        let verb = wide("GET");
+        let path = wide(path);
+        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+        let request = unsafe {
+            WinHttpOpenRequest(
+                connect.0,
+                verb.as_ptr(),
+                path.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                flags,
+            )
+        };
+        if request.is_null() {
+            return Err(winhttp_error("cannot create the update request"));
+        }
+        let request = InternetHandle(request);
+        let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        if unsafe {
+            WinHttpSetOption(
+                request.0,
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                (&policy as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+        } == 0
+        {
+            return Err(winhttp_error("cannot set the update redirect policy"));
+        }
+        let headers = wide(&format!(
+            "User-Agent: ups-monitor/{CURRENT_VERSION}\r\nAccept: application/vnd.github+json\r\n"
+        ));
+        if unsafe {
+            WinHttpSendRequest(
+                request.0,
+                headers.as_ptr(),
+                u32::MAX,
+                std::ptr::null(),
+                0,
+                0,
+                0,
+            )
+        } == 0
+        {
+            return Err(winhttp_error("cannot send the update request"));
+        }
+        if unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) } == 0 {
+            return Err(winhttp_error("cannot receive the update response"));
+        }
+        Ok(Self {
+            request,
+            _connect: connect,
+            _session: session,
+        })
+    }
+
+    fn status(&self) -> Result<u32, String> {
+        use windows_sys::Win32::Networking::WinHttp::{
+            WinHttpQueryHeaders, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+        };
+        let mut status = 0u32;
+        let mut length = std::mem::size_of::<u32>() as u32;
+        let ok = unsafe {
+            WinHttpQueryHeaders(
+                self.request.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                std::ptr::null(),
+                (&mut status as *mut u32).cast(),
+                &mut length,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(winhttp_error("cannot read the update response status"));
+        }
+        Ok(status)
+    }
+
+    fn read_body(
+        &mut self,
+        mut write: impl FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use windows_sys::Win32::Networking::WinHttp::{
+            WinHttpQueryDataAvailable, WinHttpReadData,
+        };
+        loop {
+            let mut available = 0u32;
+            if unsafe { WinHttpQueryDataAvailable(self.request.0, &mut available) } == 0 {
+                return Err(winhttp_error("cannot read the update response"));
+            }
+            if available == 0 {
+                return Ok(());
+            }
+            let mut buffer = vec![0u8; available as usize];
+            let mut read = 0u32;
+            if unsafe {
+                WinHttpReadData(
+                    self.request.0,
+                    buffer.as_mut_ptr().cast(),
+                    available,
+                    &mut read,
+                )
+            } == 0
+            {
+                return Err(winhttp_error("cannot read the update response"));
+            }
+            if read == 0 {
+                return Ok(());
+            }
+            write(&buffer[..read as usize])?;
+        }
     }
 }
 
 #[cfg(windows)]
 fn download_to_string(url: &str) -> Result<String, String> {
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; \
-         try {{ [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 }} catch {{}}; \
-         $r = Invoke-WebRequest -UseBasicParsing -UserAgent 'ups-monitor' \
-         -Headers @{{ 'Accept' = 'application/vnd.github+json' }} -Uri {} -TimeoutSec 120; \
-         [Console]::Out.Write($r.Content)",
-        ps_quote(url)
-    );
-    run_powershell(&script)
+    let mut response = HttpResponse::open(url, 120_000)?;
+    let status = response.status()?;
+    if status != 200 {
+        return Err(format!("download failed: HTTP {status}"));
+    }
+    let mut body = Vec::new();
+    response.read_body(|chunk| {
+        if body.len() + chunk.len() > 8 * 1024 * 1024 {
+            return Err("the update response is too large".to_string());
+        }
+        body.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 #[cfg(windows)]
 fn download_to_file(url: &str, dest: &Path) -> Result<(), String> {
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; \
-         try {{ [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 }} catch {{}}; \
-         Invoke-WebRequest -UseBasicParsing -UserAgent 'ups-monitor' \
-         -Headers @{{ 'Accept' = 'application/vnd.github+json' }} -Uri {} -OutFile {} -TimeoutSec 300",
-        ps_quote(url),
-        ps_quote(&dest.to_string_lossy())
-    );
-    run_powershell(&script).map(|_| ())
-}
+    use std::io::Write as _;
 
-#[cfg(windows)]
-fn run_powershell(script: &str) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let output = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ])
-        .stdin(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("cannot run PowerShell: {e}"))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        Err(short_error(&output.stderr))
+    let mut response = HttpResponse::open(url, 300_000)?;
+    let status = response.status()?;
+    if status != 200 {
+        return Err(format!("download failed: HTTP {status}"));
     }
-}
-
-#[cfg(windows)]
-fn ps_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
-}
-
-#[cfg(windows)]
-fn quote_windows_arg(arg: &str) -> String {
-    if arg.is_empty() {
-        return "\"\"".to_string();
+    let file = fs::File::create(dest)
+        .map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
+    let mut output = std::io::BufWriter::new(file);
+    let result = response.read_body(|chunk| {
+        output
+            .write_all(chunk)
+            .map_err(|e| format!("cannot write {}: {e}", dest.display()))
+    });
+    if let Err(e) = result {
+        drop(output);
+        let _ = fs::remove_file(dest);
+        return Err(e);
     }
-    if !arg.chars().any(|ch| ch.is_whitespace() || ch == '"') {
-        return arg.to_string();
+    if let Err(e) = output.flush() {
+        drop(output);
+        let _ = fs::remove_file(dest);
+        return Err(format!("cannot write {}: {e}", dest.display()));
     }
-    let mut out = String::from("\"");
-    let mut backslashes = 0usize;
-    for ch in arg.chars() {
-        match ch {
-            '\\' => backslashes += 1,
-            '"' => {
-                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
-                out.push('"');
-                backslashes = 0;
-            }
-            other => {
-                out.extend(std::iter::repeat_n('\\', backslashes));
-                out.push(other);
-                backslashes = 0;
-            }
-        }
-    }
-    out.extend(std::iter::repeat_n('\\', backslashes * 2));
-    out.push('"');
-    out
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -571,13 +801,189 @@ fn verify_writable(dir: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
+fn read_u16(data: &[u8], at: usize) -> Option<u16> {
+    let end = at.checked_add(2)?;
+    let bytes = data.get(at..end)?;
+    Some(u16::from_le_bytes([bytes[0], bytes[1]]))
+}
+
+#[cfg(windows)]
+fn read_u32(data: &[u8], at: usize) -> Option<u32> {
+    let end = at.checked_add(4)?;
+    let bytes = data.get(at..end)?;
+    Some(u32::from_le_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3],
+    ]))
+}
+
+#[cfg(windows)]
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &byte in data {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+#[cfg(windows)]
+fn safe_relative_path(name: &str) -> Result<Option<PathBuf>, String> {
+    let mut path = PathBuf::new();
+    for part in name.split(['/', '\\']) {
+        match part {
+            "" | "." => continue,
+            ".." => {
+                return Err("the update archive contains an unsafe file path".to_string())
+            }
+            _ => {
+                if part.contains(':') || part.contains('\0') {
+                    return Err("the update archive contains an unsafe file path".to_string());
+                }
+                path.push(part);
+            }
+        }
+    }
+    if path.as_os_str().is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(path))
+    }
+}
+
+#[cfg(windows)]
 fn expand_zip(archive: &Path, staging: &Path) -> Result<(), String> {
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath {} -DestinationPath {} -Force",
-        ps_quote(&archive.to_string_lossy()),
-        ps_quote(&staging.to_string_lossy())
-    );
-    run_powershell(&script).map(|_| ())
+    use flate2::read::DeflateDecoder;
+    use std::io::Read;
+
+    const EOCD_SIG: u32 = 0x0605_4b50;
+    const CENTRAL_SIG: u32 = 0x0201_4b50;
+    const LOCAL_SIG: u32 = 0x0403_4b50;
+    const MAX_TOTAL: u64 = 64 * 1024 * 1024;
+    const DAMAGED: &str = "the update archive is damaged";
+
+    let data = fs::read(archive)
+        .map_err(|e| format!("cannot read the update archive: {e}"))?;
+    if data.len() < 22 {
+        return Err("the update archive is not a valid zip file".to_string());
+    }
+    let search_start = data.len().saturating_sub(22 + 65_535);
+    let mut index = data.len() - 22;
+    let eocd = loop {
+        if read_u32(&data, index) == Some(EOCD_SIG) {
+            break index;
+        }
+        if index == search_start {
+            return Err("the update archive is not a valid zip file".to_string());
+        }
+        index -= 1;
+    };
+    let disk = read_u16(&data, eocd + 4).ok_or(DAMAGED)?;
+    let central_disk = read_u16(&data, eocd + 6).ok_or(DAMAGED)?;
+    let total = read_u16(&data, eocd + 10).ok_or(DAMAGED)?;
+    let central_size = read_u32(&data, eocd + 12).ok_or(DAMAGED)?;
+    let central_offset = read_u32(&data, eocd + 16).ok_or(DAMAGED)?;
+    if disk != 0 || central_disk != 0 {
+        return Err("multi-volume zip archives are not supported".to_string());
+    }
+    if total == 0xffff || central_size == 0xffff_ffff || central_offset == 0xffff_ffff {
+        return Err("zip64 update archives are not supported".to_string());
+    }
+    let central_start = central_offset as usize;
+    let central_end = central_start
+        .checked_add(central_size as usize)
+        .filter(|end| *end <= data.len())
+        .ok_or(DAMAGED)?;
+    let mut position = central_start;
+    let mut written = 0u64;
+    for _ in 0..total {
+        if position.checked_add(46).filter(|end| *end <= central_end).is_none()
+            || read_u32(&data, position) != Some(CENTRAL_SIG)
+        {
+            return Err(DAMAGED.to_string());
+        }
+        let method = read_u16(&data, position + 10).ok_or(DAMAGED)?;
+        let crc = read_u32(&data, position + 16).ok_or(DAMAGED)?;
+        let compressed_size = read_u32(&data, position + 20).ok_or(DAMAGED)? as usize;
+        let uncompressed_size = read_u32(&data, position + 24).ok_or(DAMAGED)? as usize;
+        let name_len = read_u16(&data, position + 28).ok_or(DAMAGED)? as usize;
+        let extra_len = read_u16(&data, position + 30).ok_or(DAMAGED)? as usize;
+        let comment_len = read_u16(&data, position + 32).ok_or(DAMAGED)? as usize;
+        let local_offset = read_u32(&data, position + 42).ok_or(DAMAGED)? as usize;
+        let name_start = position + 46;
+        let name_end = name_start.checked_add(name_len).filter(|end| *end <= central_end).ok_or(DAMAGED)?;
+        let name = String::from_utf8_lossy(&data[name_start..name_end]).into_owned();
+        position = name_end
+            .checked_add(extra_len)
+            .and_then(|value| value.checked_add(comment_len))
+            .filter(|end| *end <= central_end)
+            .ok_or(DAMAGED)?;
+        if name.contains('\0') {
+            return Err("the update archive has an invalid file name".to_string());
+        }
+        let trimmed = name.trim_end_matches(['/', '\\']);
+        let is_dir = trimmed.len() != name.len();
+        let Some(relative) = safe_relative_path(trimmed)? else {
+            continue;
+        };
+        let destination = staging.join(&relative);
+        if is_dir {
+            fs::create_dir_all(&destination)
+                .map_err(|e| format!("cannot create {}: {e}", destination.display()))?;
+            continue;
+        }
+        if method != 0 && method != 8 {
+            return Err(format!(
+                "the update archive uses an unsupported compression method for {}",
+                relative.display()
+            ));
+        }
+        if read_u32(&data, local_offset) != Some(LOCAL_SIG) {
+            return Err(DAMAGED.to_string());
+        }
+        let local_name_len = read_u16(&data, local_offset + 26).ok_or(DAMAGED)? as usize;
+        let local_extra_len = read_u16(&data, local_offset + 28).ok_or(DAMAGED)? as usize;
+        let data_start = local_offset
+            .checked_add(30)
+            .and_then(|value| value.checked_add(local_name_len))
+            .and_then(|value| value.checked_add(local_extra_len))
+            .ok_or(DAMAGED)?;
+        let data_end = data_start.checked_add(compressed_size).filter(|end| *end <= data.len()).ok_or(DAMAGED)?;
+        let mut contents = Vec::with_capacity(uncompressed_size);
+        if method == 0 {
+            contents.extend_from_slice(&data[data_start..data_end]);
+        } else {
+            let mut decoder = DeflateDecoder::new(&data[data_start..data_end]);
+            decoder
+                .read_to_end(&mut contents)
+                .map_err(|e| format!("cannot unpack the update: {e}"))?;
+        }
+        if contents.len() != uncompressed_size {
+            return Err(format!(
+                "the update file {} has the wrong size",
+                relative.display()
+            ));
+        }
+        if crc32_ieee(&contents) != crc {
+            return Err(format!(
+                "the update file {} failed its CRC check",
+                relative.display()
+            ));
+        }
+        written += contents.len() as u64;
+        if written > MAX_TOTAL {
+            return Err("the update archive is too large".to_string());
+        }
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        fs::write(&destination, &contents)
+            .map_err(|e| format!("cannot write {}: {e}", destination.display()))?;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -602,24 +1008,18 @@ fn prepare_update(info: &ReleaseInfo) -> Result<PreparedUpdate, String> {
             .ok_or_else(|| "cannot find the program folder".to_string())?;
         verify_writable(install_dir)?;
         let cwd = std::env::current_dir().unwrap_or_else(|_| install_dir.to_path_buf());
-        let arg_line = std::env::args()
-            .skip(1)
-            .map(|arg| quote_windows_arg(&arg))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let helper = root.join("update.ps1");
-        let script = windows_update_script(
-            std::process::id(),
-            &staging,
-            &exe,
-            install_dir,
-            &cwd,
-            &arg_line,
-            &root,
-        );
-        fs::write(&helper, format!("\u{feff}{script}"))
-            .map_err(|e| format!("cannot write the update helper: {e}"))?;
-        Ok(PreparedUpdate { helper })
+        let helper = root.join("ups-monitor-helper.exe");
+        fs::copy(&exe, &helper)
+            .map_err(|e| format!("cannot prepare the update helper: {e}"))?;
+        let args = std::env::args().skip(1).collect::<Vec<_>>();
+        Ok(PreparedUpdate {
+            helper,
+            root: root.clone(),
+            staging,
+            exe,
+            cwd,
+            args,
+        })
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(&root);
@@ -628,112 +1028,167 @@ fn prepare_update(info: &ReleaseInfo) -> Result<PreparedUpdate, String> {
 }
 
 #[cfg(windows)]
-fn windows_update_script(
-    parent_pid: u32,
-    staging: &Path,
-    exe: &Path,
-    install_dir: &Path,
-    cwd: &Path,
-    arg_line: &str,
-    root: &Path,
-) -> String {
-    use std::fmt::Write as _;
-
-    let mut script = String::new();
-    script.push_str("$ErrorActionPreference = 'Stop'\n");
-    let _ = writeln!(script, "$parentPid = {parent_pid}");
-    script.push_str("for ($i = 0; $i -lt 240; $i++) {\n");
-    script.push_str(
-        "    if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }\n",
-    );
-    script.push_str("    Start-Sleep -Milliseconds 250\n");
-    script.push_str("}\n");
-    let _ = writeln!(
-        script,
-        "$src = {}",
-        ps_quote(&staging.to_string_lossy())
-    );
-    let _ = writeln!(
-        script,
-        "$dst = {}",
-        ps_quote(&install_dir.to_string_lossy())
-    );
-    script.push_str("$exeSrc = Join-Path $src 'ups-monitor.exe'\n");
-    let _ = writeln!(
-        script,
-        "$exeDst = {}",
-        ps_quote(&exe.to_string_lossy())
-    );
-    script.push_str("$copied = $false\n");
-    script.push_str("for ($i = 0; $i -lt 120; $i++) {\n");
-    script.push_str("    try {\n");
-    script.push_str(
-        "        Copy-Item -LiteralPath $exeSrc -Destination $exeDst -Force -ErrorAction Stop\n",
-    );
-    script.push_str("        $copied = $true\n");
-    script.push_str("        break\n");
-    script.push_str("    } catch { Start-Sleep -Milliseconds 500 }\n");
-    script.push_str("}\n");
-    script.push_str("if (-not $copied) { exit 1 }\n");
-    script.push_str("$files = Get-ChildItem -LiteralPath $src -Recurse -File -Force\n");
-    script.push_str("foreach ($file in $files) {\n");
-    script.push_str("    $rel = $file.FullName.Substring($src.Length).TrimStart('\\')\n");
-    script.push_str("    if ($rel -ieq 'ups-monitor.exe') { continue }\n");
-    script.push_str("    $destFile = Join-Path $dst $rel\n");
-    script.push_str("    $destDir = Split-Path -Path $destFile -Parent\n");
-    script.push_str("    if (-not (Test-Path -LiteralPath $destDir)) {\n");
-    script.push_str("        New-Item -ItemType Directory -Path $destDir -Force | Out-Null\n");
-    script.push_str("    }\n");
-    script.push_str("    try { Copy-Item -LiteralPath $file.FullName -Destination $destFile -Force -ErrorAction Stop } catch {}\n");
-    script.push_str("}\n");
-    script.push_str("Start-Sleep -Milliseconds 300\n");
-    let exe_q = ps_quote(&exe.to_string_lossy());
-    let cwd_q = ps_quote(&cwd.to_string_lossy());
-    if arg_line.is_empty() {
-        let _ = writeln!(
-            script,
-            "Start-Process -FilePath {exe_q} -WorkingDirectory {cwd_q}"
-        );
-    } else {
-        let args_q = ps_quote(arg_line);
-        let _ = writeln!(
-            script,
-            "Start-Process -FilePath {exe_q} -ArgumentList {args_q} -WorkingDirectory {cwd_q}"
-        );
-    }
-    let _ = writeln!(
-        script,
-        "Remove-Item -LiteralPath {} -Recurse -Force -ErrorAction SilentlyContinue",
-        ps_quote(&root.to_string_lossy())
-    );
-    script
-}
-
-#[cfg(windows)]
-fn launch_helper(helper: &Path) -> Result<(), String> {
+fn launch_helper(update: &PreparedUpdate) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let mut command = Command::new("powershell.exe");
+    let mut command = Command::new(&update.helper);
     command
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-WindowStyle",
-            "Hidden",
-            "-File",
-        ])
-        .arg(helper)
+        .arg("--apply-update")
+        .arg(&update.root)
+        .arg(&update.staging)
+        .arg(&update.exe)
+        .arg(&update.cwd)
+        .args(&update.args)
+        .current_dir(&update.cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        .creation_flags(CREATE_NEW_PROCESS_GROUP);
     command
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("cannot start the update helper: {e}"))
+}
+
+/// Handle the hidden helper mode that finishes an update after the app exits.
+/// Returns `None` for a normal start.
+#[cfg(windows)]
+pub fn run_update_helper(args: &[String]) -> Option<i32> {
+    if args.first().map(String::as_str) != Some("--apply-update") {
+        return None;
+    }
+    Some(match apply_update_args(&args[1..]) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    })
+}
+
+/// Remove leftover update helpers and staging folders from earlier updates.
+#[cfg(windows)]
+pub fn cleanup_stale_update_dirs() {
+    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix("ups-monitor-update-") else {
+            continue;
+        };
+        if !rest.contains('-') {
+            continue;
+        }
+        let numeric = rest
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+        if numeric {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+#[cfg(windows)]
+fn apply_update_args(args: &[String]) -> Result<(), String> {
+    if args.len() < 4 {
+        return Err("the update helper has missing arguments".to_string());
+    }
+    let root = PathBuf::from(&args[0]);
+    let staging = PathBuf::from(&args[1]);
+    let exe = PathBuf::from(&args[2]);
+    let cwd = PathBuf::from(&args[3]);
+    let original = &args[4..];
+    if let Err(e) = apply_update_files(&staging, &exe) {
+        let _ = restart_command(&exe, &cwd, original).spawn();
+        let _ = fs::remove_dir_all(&root);
+        return Err(e);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    if let Err(e) = restart_command(&exe, &cwd, original).spawn() {
+        let _ = fs::remove_dir_all(&root);
+        return Err(format!("cannot restart the updated program: {e}"));
+    }
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn apply_update_files(staging: &Path, exe: &Path) -> Result<(), String> {
+    let staged_exe = staging.join("ups-monitor.exe");
+    let mut copied = false;
+    let mut last_error = String::new();
+    for attempt in 0..240u32 {
+        match fs::copy(&staged_exe, exe) {
+            Ok(_) => {
+                copied = true;
+                break;
+            }
+            Err(e) => {
+                last_error = e.to_string();
+                if attempt + 1 < 240 {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+        }
+    }
+    if !copied {
+        return Err(format!("cannot replace {}: {last_error}", exe.display()));
+    }
+    if let Some(install_dir) = exe.parent() {
+        copy_staged_tree(staging, install_dir, "ups-monitor.exe");
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn copy_staged_tree(staging: &Path, install_dir: &Path, skip: &str) {
+    fn walk(dir: &Path, base: &Path, dest_base: &Path, skip: &str) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(relative) = path.strip_prefix(base) else {
+                continue;
+            };
+            let destination = dest_base.join(relative);
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                let _ = fs::create_dir_all(&destination);
+                walk(&path, base, dest_base, skip);
+            } else if file_type.is_file() {
+                let is_skipped = relative.components().count() == 1
+                    && relative
+                        .file_name()
+                        .map(|name| name.to_string_lossy().eq_ignore_ascii_case(skip))
+                        .unwrap_or(false);
+                if is_skipped {
+                    continue;
+                }
+                if let Some(parent) = destination.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::copy(&path, &destination);
+            }
+        }
+    }
+    walk(staging, staging, install_dir, skip);
+}
+
+#[cfg(windows)]
+fn restart_command(exe: &Path, cwd: &Path, args: &[String]) -> Command {
+    let mut command = Command::new(exe);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
 }
 
 #[cfg(target_os = "linux")]
@@ -1140,14 +1595,6 @@ mod tests {
         assert!(parse_release_json(json).is_err());
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn quotes_windows_arguments() {
-        assert_eq!(quote_windows_arg("plain"), "plain");
-        assert_eq!(quote_windows_arg("two words"), "\"two words\"");
-        assert_eq!(quote_windows_arg("a\"b"), "\"a\\\"b\"");
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn quotes_shell_arguments() {
@@ -1157,15 +1604,123 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    #[ignore]
-    fn windows_helper_script_applies_update() {
+    fn crc32_matches_known_vector() {
+        assert_eq!(crc32_ieee(b"123456789"), 0xcbf4_3926);
+    }
+
+    #[cfg(windows)]
+    fn make_test_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+        use flate2::write::DeflateEncoder;
+        use flate2::Compression;
+        use std::io::Write as _;
+
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data, deflate) in entries {
+            let local_offset = out.len() as u32;
+            let (method, payload): (u16, Vec<u8>) = if *deflate {
+                let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+                encoder.write_all(data).unwrap();
+                (8, encoder.finish().unwrap())
+            } else {
+                (0, data.to_vec())
+            };
+            let crc = crc32_ieee(data);
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&method.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&payload);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&method.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&local_offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let central_offset = out.len() as u32;
+        let central_size = central.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&central_size.to_le_bytes());
+        out.extend_from_slice(&central_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn expands_zip_into_staging() {
+        let dir = std::env::temp_dir().join(format!("ups-monitor-zip-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let archive = dir.join("update.zip");
+        let staging = dir.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        let zip = make_test_zip(&[
+            ("ups-monitor.exe", b"new-exe", true),
+            ("README.md", b"new-readme", false),
+            ("docs/", b"", false),
+            ("docs/LINUX.md", b"new-linux", true),
+        ]);
+        fs::write(&archive, zip).unwrap();
+        expand_zip(&archive, &staging).unwrap();
+        assert_eq!(fs::read(staging.join("ups-monitor.exe")).unwrap(), b"new-exe");
+        assert_eq!(fs::read(staging.join("README.md")).unwrap(), b"new-readme");
+        assert_eq!(
+            fs::read(staging.join("docs").join("LINUX.md")).unwrap(),
+            b"new-linux"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_unsafe_zip_paths() {
         let dir = std::env::temp_dir().join(format!(
-            "ups-monitor-update-test-{}",
+            "ups-monitor-zip-safe-test-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
-        let root = dir.join("root");
-        let staging = root.join("staging");
+        let archive = dir.join("update.zip");
+        let staging = dir.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(&archive, make_test_zip(&[("../evil.txt", b"x", false)])).unwrap();
+        assert!(expand_zip(&archive, &staging).is_err());
+        assert!(!dir.join("evil.txt").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn apply_update_files_replaces_program_and_keeps_config() {
+        let dir = std::env::temp_dir().join(format!("ups-monitor-apply-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let staging = dir.join("staging");
         let install = dir.join("install");
         fs::create_dir_all(staging.join("docs")).unwrap();
         fs::create_dir_all(&install).unwrap();
@@ -1175,58 +1730,7 @@ mod tests {
         fs::write(install.join("ups-monitor.exe"), "old-exe").unwrap();
         fs::write(install.join("README.md"), "old-readme").unwrap();
         fs::write(install.join("ups-monitor.conf"), "keep-config").unwrap();
-        let marker = dir.join("restarted.txt");
-        let exe = install.join("ups-monitor.exe");
-        let script = windows_update_script(
-            999_999_999,
-            &staging,
-            &exe,
-            &install,
-            &dir,
-            "",
-            &root,
-        );
-        let helper = root.join("update.ps1");
-        fs::write(&helper, format!("\u{feff}{script}")).unwrap();
-        let parse_script = format!(
-            "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile({}, [ref]$null, [ref]$e); if ($e -and $e.Count -gt 0) {{ $e[0].Message; exit 1 }}",
-            ps_quote(&helper.to_string_lossy())
-        );
-        let parse = Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &parse_script])
-            .output()
-            .unwrap();
-        assert!(
-            parse.status.success(),
-            "script parse failed: {}",
-            short_error(&parse.stderr)
-        );
-        let marker_line = format!(
-            "Set-Content -LiteralPath {} -Value 'restarted'",
-            ps_quote(&marker.to_string_lossy())
-        );
-        let executed = script
-            .lines()
-            .map(|line| {
-                if line.starts_with("Start-Process ") {
-                    marker_line.clone()
-                } else {
-                    line.to_string()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        fs::write(&helper, format!("\u{feff}{executed}\n")).unwrap();
-        let output = Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(&helper)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "helper failed: {}",
-            short_error(&output.stderr)
-        );
+        apply_update_files(&staging, &install.join("ups-monitor.exe")).unwrap();
         assert_eq!(
             fs::read_to_string(install.join("ups-monitor.exe")).unwrap(),
             "new-exe"
@@ -1243,28 +1747,52 @@ mod tests {
             fs::read_to_string(install.join("ups-monitor.conf")).unwrap(),
             "keep-config"
         );
-        assert!(marker.is_file(), "restart marker missing");
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]
     #[test]
-    fn windows_helper_copies_and_restarts() {
-        let script = windows_update_script(
-            42,
-            Path::new(r"C:\Temp\stage"),
+    fn restart_command_preserves_args_and_folder() {
+        let command = restart_command(
             Path::new(r"C:\Apps\ups-monitor.exe"),
-            Path::new(r"C:\Apps"),
             Path::new(r"C:\Users\me"),
-            "--config \"C:\\Users\\me\\my conf\"",
-            Path::new(r"C:\Temp\root"),
+            &[
+                "--config".to_string(),
+                r"C:\Users\me\my conf\ups-monitor.conf".to_string(),
+            ],
         );
-        assert!(script.contains("$parentPid = 42"));
-        assert!(script.contains("'C:\\Temp\\stage'"));
-        assert!(script.contains("Copy-Item -LiteralPath $exeSrc -Destination $exeDst -Force"));
-        assert!(script.contains(
-            "Start-Process -FilePath 'C:\\Apps\\ups-monitor.exe' -ArgumentList '--config \"C:\\Users\\me\\my conf\"' -WorkingDirectory 'C:\\Users\\me'"
-        ));
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            args,
+            vec!["--config", r"C:\Users\me\my conf\ups-monitor.conf"]
+        );
+        assert_eq!(command.get_current_dir(), Some(Path::new(r"C:\Users\me")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn update_helper_ignores_normal_start() {
+        assert_eq!(run_update_helper(&["--test".to_string()]), None);
+        assert_eq!(run_update_helper(&[]), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_removes_only_numeric_update_dirs() {
+        let temp = std::env::temp_dir();
+        let real = temp.join(format!("ups-monitor-update-{}-999", std::process::id()));
+        let test = temp.join(format!("ups-monitor-update-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&real);
+        let _ = fs::remove_dir_all(&test);
+        fs::create_dir_all(&real).unwrap();
+        fs::create_dir_all(&test).unwrap();
+        cleanup_stale_update_dirs();
+        assert!(!real.exists());
+        assert!(test.exists());
+        let _ = fs::remove_dir_all(&test);
     }
 
     #[test]
@@ -1281,6 +1809,17 @@ mod tests {
         download_to_file(&info.download_url, &asset).unwrap();
         assert!(fs::metadata(&asset).unwrap().len() > 100_000);
         verify_update(&asset, &info).unwrap();
+        #[cfg(windows)]
+        {
+            let dir = unique_temp_path("liveextract", "dir");
+            let _ = fs::remove_dir_all(&dir);
+            let staging = dir.join("staging");
+            fs::create_dir_all(&staging).unwrap();
+            expand_zip(&asset, &staging).unwrap();
+            assert!(staging.join("ups-monitor.exe").is_file());
+            assert!(staging.join("README.md").is_file());
+            let _ = fs::remove_dir_all(&dir);
+        }
         let _ = fs::remove_file(&asset);
     }
 

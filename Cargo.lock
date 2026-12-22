@@ -2657,6 +2657,7 @@ name = "ups-monitor"
 version = "0.3.1"
 dependencies = [
  "eframe",
+ "flate2",
  "ksni",
  "libc",
  "windows-sys 0.101.0",

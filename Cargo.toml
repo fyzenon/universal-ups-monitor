@@ -7,8 +7,10 @@ repository = "https://github.com/fyzenon/universal-ups-monitor"
 license = "MIT"
 
 [target.'cfg(windows)'.dependencies]
+flate2 = "1"
 windows-sys = { version = "0.101", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Networking_WinHttp",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

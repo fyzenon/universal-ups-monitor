@@ -3,10 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND,
+};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ,
 };
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -26,12 +28,115 @@ pub fn set_enabled(enabled: bool, config_path: &Path) -> Result<(), String> {
     if enabled {
         let command = command_for_current_program(config_path)?;
         write_value(RUN_KEY, VALUE_NAME, &command)?;
+        remove_legacy_wrappers(RUN_KEY)?;
         delete_value(APPROVED_RUN_KEY, VALUE_NAME)?;
     } else {
         delete_value(RUN_KEY, VALUE_NAME)?;
         delete_value(APPROVED_RUN_KEY, VALUE_NAME)?;
     }
     Ok(())
+}
+
+/// Keep the current-user Run entry pointed at this executable and config.
+///
+/// This runs at GUI startup when the config has `start_with_os = true`. It
+/// repairs a stale path after the program folder moves without changing the
+/// Task Manager approval flag. Old PowerShell or script wrapper entries for
+/// this app are removed.
+pub fn refresh(config_path: &Path) -> Result<(), String> {
+    let command = command_for_current_program(config_path)?;
+    write_value(RUN_KEY, VALUE_NAME, &command)?;
+    remove_legacy_wrappers(RUN_KEY)
+}
+
+fn remove_legacy_wrappers(key_path: &str) -> Result<(), String> {
+    unsafe {
+        let mut key: HKEY = null_mut();
+        let subkey = wide(key_path);
+        let status = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_READ | KEY_SET_VALUE,
+            &mut key,
+        );
+        if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+            return Ok(());
+        }
+        if status != 0 {
+            return Err(format!(
+                "cannot open the current-user startup key (Windows error {status})"
+            ));
+        }
+
+        let mut index = 0u32;
+        loop {
+            let mut name_buf = [0u16; 1024];
+            let mut name_len = name_buf.len() as u32;
+            let mut data_buf = [0u8; 16384];
+            let mut data_len = data_buf.len() as u32;
+            let mut ty = 0u32;
+            let status = RegEnumValueW(
+                key,
+                index,
+                name_buf.as_mut_ptr(),
+                &mut name_len,
+                null(),
+                &mut ty,
+                data_buf.as_mut_ptr(),
+                &mut data_len,
+            );
+            if status == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if status != 0 {
+                index += 1;
+                continue;
+            }
+            let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            if name.eq_ignore_ascii_case(VALUE_NAME) || (ty != REG_SZ && ty != REG_EXPAND_SZ) {
+                index += 1;
+                continue;
+            }
+            let byte_len = (data_len as usize).min(data_buf.len());
+            let units: Vec<u16> = data_buf[..byte_len - byte_len % 2]
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            let len = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
+            let command = String::from_utf16_lossy(&units[..len]);
+            if is_legacy_wrapper(&command) {
+                let wide_name = wide(&name);
+                let status = RegDeleteValueW(key, wide_name.as_ptr());
+                if status != 0 && status != ERROR_FILE_NOT_FOUND {
+                    RegCloseKey(key);
+                    return Err(format!(
+                        "cannot remove the old startup entry {name} (Windows error {status})"
+                    ));
+                }
+                continue;
+            }
+            index += 1;
+        }
+        RegCloseKey(key);
+    }
+    Ok(())
+}
+
+fn is_legacy_wrapper(command: &str) -> bool {
+    let command = command.to_ascii_lowercase();
+    let mentions_app = command.contains("ups-monitor") || command.contains("ups monitor");
+    let uses_wrapper = command.contains("powershell")
+        || command.contains("pwsh")
+        || command.contains("wscript")
+        || command.contains("cscript")
+        || command.contains("cmd.exe")
+        || command.contains("cmd /c")
+        || command.contains(".ps1")
+        || command.contains(".vbs")
+        || command.contains(".cmd")
+        || command.contains(".bat");
+    mentions_app && uses_wrapper
 }
 
 fn write_value(key_path: &str, value_name: &str, value: &str) -> Result<(), String> {
@@ -148,6 +253,67 @@ mod tests {
             command,
             "\"C:\\Program Files\\UPS\\ups-monitor.exe\" --config \"C:\\Users\\me\\ups-monitor.conf\""
         );
+    }
+
+    #[test]
+    fn legacy_wrapper_detection() {
+        assert!(is_legacy_wrapper(
+            "powershell.exe -File C:\\Users\\me\\ups-monitor.ps1"
+        ));
+        assert!(is_legacy_wrapper(
+            "wscript.exe \"C:\\Users\\me\\ups-monitor.vbs\""
+        ));
+        assert!(!is_legacy_wrapper(
+            "\"C:\\Users\\me\\ups-monitor.exe\" --config \"C:\\Users\\me\\ups-monitor.conf\""
+        ));
+        assert!(!is_legacy_wrapper(
+            "powershell.exe -File C:\\Users\\me\\other.ps1"
+        ));
+        assert!(!is_legacy_wrapper(
+            "powershell.exe -File C:\\Users\\me\\notes.ps1"
+        ));
+    }
+
+    #[test]
+    fn removes_legacy_wrapper_values() {
+        let key = format!("Software\\UpsMonitorTest-{}-legacy", std::process::id());
+        unsafe {
+            write_value(
+                &key,
+                "ups-monitor",
+                "powershell.exe -File C:\\Temp\\ups-monitor.ps1",
+            )
+            .unwrap();
+            write_value(
+                &key,
+                "UPS Monitor Script",
+                "wscript.exe C:\\Temp\\ups-monitor.vbs",
+            )
+            .unwrap();
+            write_value(&key, "Unrelated", "powershell.exe -File other.ps1").unwrap();
+            write_value(
+                &key,
+                VALUE_NAME,
+                "\"C:\\Temp\\ups-monitor.exe\" --config \"C:\\Temp\\ups-monitor.conf\"",
+            )
+            .unwrap();
+
+            remove_legacy_wrappers(&key).unwrap();
+
+            assert_eq!(read_value(&key, "ups-monitor"), None);
+            assert_eq!(read_value(&key, "UPS Monitor Script"), None);
+            assert_eq!(
+                read_value(&key, "Unrelated").as_deref(),
+                Some("powershell.exe -File other.ps1")
+            );
+            assert!(read_value(&key, VALUE_NAME).is_some());
+
+            for name in ["Unrelated", VALUE_NAME] {
+                delete_value(&key, name).unwrap();
+            }
+            let subkey = wide(&key);
+            assert_eq!(RegDeleteKeyW(HKEY_CURRENT_USER, subkey.as_ptr()), 0);
+        }
     }
 
     #[test]

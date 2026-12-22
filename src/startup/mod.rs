@@ -1,7 +1,7 @@
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::set_enabled;
+pub use windows::{refresh, set_enabled};
 
 #[cfg(target_os = "linux")]
 mod linux;

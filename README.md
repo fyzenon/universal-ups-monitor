@@ -292,10 +292,13 @@ Logging** on, it also writes the decision to the log. **Real shutdown** shuts
 down the operating system. The **Enable automatic shutdown** checkbox must
 also be on.
 
-**Start with Windows** adds a current-user Run entry when you save. Unchecking
-it removes the entry when you save. Task Manager can still enable or disable
-the UPS Monitor startup item. Saving other settings in the app does not
-override a Task Manager choice. **Start with Linux** writes an XDG autostart
+**Start with Windows** adds a current-user Run entry that starts
+`ups-monitor.exe` directly when you save. It needs no PowerShell and no wrapper
+script. Unchecking it removes the entry when you save. At startup, if the entry
+path is missing or stale, the app updates the path and removes old PowerShell
+or script wrappers for the app. Task Manager can still enable or disable the
+UPS Monitor startup item. Saving other settings in the app does not override a
+Task Manager choice. **Start with Linux** writes an XDG autostart
 entry. **Start minimized to tray** starts the app with only the tray icon next
 time; click the icon to open the window. On Windows it is disabled when **Start
 with Windows** is unchecked.
@@ -328,8 +331,11 @@ If AC power returns during an automatic shutdown, the monitor cancels it
 automatically. The monitor keeps the shutdown latch engaged, so it does not
 immediately trigger again.
 
-The Windows GUI has no console window. `--test`, `--once`, and `--monitor` keep
-their console output on both platforms.
+The Windows build uses the GUI subsystem, so Windows creates no console window
+at logon. `--test`, `--once`, `--monitor`, `--help`, and `--version` attach to
+the parent console and keep their console output. The Windows update check and
+download use WinHTTP, and ZIP unpacking runs in the app. The app does not start
+PowerShell at startup or during an update.
 
 Read one sample (read-only, never triggers a shutdown):
 
@@ -497,8 +503,9 @@ when it is large.
 ## Dependencies and privileges
 
 - Windows: `windows-sys` 0.101 (Microsoft, official Rust bindings). It provides
-  the documented SetupAPI, HID, kernel32, GDI, shell, and window calls. No
-  runtime install and no GUI crate. Update checks use built-in PowerShell.
+  the documented SetupAPI, HID, kernel32, GDI, shell, and window calls. It also
+  uses WinHTTP for update downloads. `flate2` unpacks the release ZIP. No
+  runtime install and no GUI crate. No PowerShell is used.
 - Linux: `eframe` 0.38 (egui GUI), `ksni` 0.3 (StatusNotifierItem tray), and
   `libc` for hidraw ioctls and local time. Update downloads use `curl` or
   `wget`. No telemetry.
