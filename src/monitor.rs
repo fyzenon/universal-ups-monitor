@@ -553,15 +553,16 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
                 if now >= deadline {
                     break;
                 }
-                let wait = (deadline - now).min(Duration::from_millis(100));
-                match link.commands.recv_timeout(wait) {
+                // Sleep until the next poll or a GUI command, so idle wakeups
+                // happen once per poll instead of many times per second.
+                match link.commands.recv_timeout(deadline - now) {
                     Ok(command) => {
                         pending_command = Some(command);
                         break;
                     }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        std::thread::sleep(wait);
+                        return Ok(());
                     }
                 }
             }

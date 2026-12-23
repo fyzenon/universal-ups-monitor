@@ -70,6 +70,9 @@ const WM_SHUTDOWN_DONE: u32 = WM_APP + 3;
 const WM_SNAPSHOT: u32 = WM_APP + 4;
 const WM_ON_BATTERY: u32 = WM_APP + 5;
 const TIMER_ID: usize = 1;
+/// Snapshots wake the window with WM_SNAPSHOT. The timer only runs the
+/// daily update check, so 60 s is enough and keeps idle wakeups low.
+const UPDATE_CHECK_TIMER_MS: u32 = 60_000;
 const TRAY_ID: u32 = 1;
 
 const ID_OPEN: usize = 1001;
@@ -744,7 +747,7 @@ impl App {
         }
     }
 
-    fn show_window(&self) {
+    fn show_window(&mut self) {
         crate::startup::mark_window_shown();
         unsafe {
             if IsIconic(self.hwnd) != 0 {
@@ -754,6 +757,10 @@ impl App {
             }
             SetForegroundWindow(self.hwnd);
         }
+        // Snapshots do not repaint a hidden window. Refresh it now so it
+        // shows the current state at once.
+        self.update_pending_controls();
+        self.invalidate_all();
     }
 
     fn hide_window(&self) {
@@ -888,8 +895,16 @@ impl App {
                     self.set_tray(tray, &tip);
                 }
             }
-            self.update_pending_controls();
-            self.invalidate_all();
+            // A hidden or minimized window has nothing to paint. Skip the
+            // control updates and invalidation so the idle path stays cheap.
+            let window_active = unsafe {
+                !self.hwnd.is_null()
+                    && IsWindowVisible(self.hwnd) != 0
+                    && IsIconic(self.hwnd) == 0
+            };
+            if window_active {
+                self.update_pending_controls();
+            }
         }
         if let Some(n) = notice {
             self.pending_notice = Some(n);
@@ -1668,7 +1683,7 @@ pub fn run(
                 GetLastError()
             ));
         }
-        SetTimer(hwnd, TIMER_ID, 1000, None);
+        SetTimer(hwnd, TIMER_ID, UPDATE_CHECK_TIMER_MS, None);
         app.maybe_auto_update_check();
         if !start_hidden {
             ShowWindow(hwnd, SW_SHOW);
@@ -1860,8 +1875,11 @@ unsafe extern "system" fn main_proc(
             0
         }
         WM_SIZE => {
-            app.layout_controls();
-            app.invalidate_all();
+            if IsIconic(hwnd) == 0 {
+                app.layout_controls();
+                app.update_pending_controls();
+                app.invalidate_all();
+            }
             0
         }
         WM_SETTINGCHANGE => {

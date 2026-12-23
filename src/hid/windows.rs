@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
@@ -336,6 +337,9 @@ impl HidDevice {
     }
 
     pub fn read(&self) -> Result<Reading, HidError> {
+        // Several fields can share one report ID. Read each report once per
+        // poll so one snapshot needs fewer HID requests and allocations.
+        let mut reports: HashMap<u8, Result<Vec<u8>, u32>> = HashMap::new();
         let mut reading = Reading {
             device: self.info.clone(),
             read_at: SystemTime::now(),
@@ -349,14 +353,14 @@ impl HidDevice {
         };
 
         if let Some(caps) = self.fields.ac_present {
-            reading.ac_present = self.read_button_field(caps)?;
+            reading.ac_present = self.read_button_field(caps, &mut reports)?;
         } else {
             reading.ac_present =
                 Field::unavailable("HID descriptor does not expose page 0x85 usage 0xD0");
         }
 
         if let Some(caps) = self.fields.discharging {
-            reading.on_battery = self.read_button_field(caps)?;
+            reading.on_battery = self.read_button_field(caps, &mut reports)?;
         } else if let Some(ac) = reading.ac_present.value() {
             reading.on_battery = Field::available(!ac, "derived from AC present");
         } else {
@@ -365,7 +369,7 @@ impl HidDevice {
         }
 
         if let Some(caps) = self.fields.charge {
-            reading.charge_percent = self.read_value_field(caps, validate_charge)?;
+            reading.charge_percent = self.read_value_field(caps, validate_charge, &mut reports)?;
         } else {
             reading.charge_percent = Field::unavailable(
                 "HID descriptor does not expose a standard charge usage (0x85/0x66, 0x65, or 0x64)",
@@ -373,7 +377,7 @@ impl HidDevice {
         }
 
         if let Some(caps) = self.fields.runtime {
-            reading.runtime_seconds = self.read_value_field(caps, validate_runtime)?;
+            reading.runtime_seconds = self.read_value_field(caps, validate_runtime, &mut reports)?;
         } else {
             reading.runtime_seconds = Field::unavailable(
                 "HID descriptor does not expose a standard runtime usage (0x85/0x68 or 0x69)",
@@ -381,7 +385,7 @@ impl HidDevice {
         }
 
         if let Some(caps) = self.fields.input_voltage {
-            reading.input_voltage = self.read_value_field(caps, validate_voltage)?;
+            reading.input_voltage = self.read_value_field(caps, validate_voltage, &mut reports)?;
         } else {
             reading.input_voltage = Field::unavailable(
                 "HID descriptor does not expose input voltage (0x84/0x30 in Input)",
@@ -389,7 +393,7 @@ impl HidDevice {
         }
 
         if let Some(caps) = self.fields.output_voltage {
-            reading.output_voltage = self.read_value_field(caps, validate_voltage)?;
+            reading.output_voltage = self.read_value_field(caps, validate_voltage, &mut reports)?;
         } else {
             reading.output_voltage = Field::unavailable(
                 "HID descriptor does not expose output voltage (0x84/0x30 in Output)",
@@ -397,7 +401,7 @@ impl HidDevice {
         }
 
         if let Some(caps) = self.fields.load {
-            reading.load_percent = self.read_value_field(caps, validate_load)?;
+            reading.load_percent = self.read_value_field(caps, validate_load, &mut reports)?;
         } else {
             reading.load_percent =
                 Field::unavailable("HID descriptor does not expose load (0x84/0x35)");
@@ -406,15 +410,27 @@ impl HidDevice {
         Ok(reading)
     }
 
-    fn read_button_field(&self, caps: FieldCaps) -> Result<Field<bool>, HidError> {
-        match self.read_report(caps.report_id) {
-            Ok(report) => match get_usages(self.pp, caps.usage_page, caps.link_collection, &report) {
+    fn read_button_field(
+        &self,
+        caps: FieldCaps,
+        reports: &mut HashMap<u8, Result<Vec<u8>, u32>>,
+    ) -> Result<Field<bool>, HidError> {
+        let result = reports
+            .entry(caps.report_id)
+            .or_insert_with(|| self.read_report(caps.report_id));
+        match result {
+            Ok(report) => match get_usages(
+                self.pp,
+                caps.usage_page,
+                caps.link_collection,
+                report.as_slice(),
+            ) {
                 Ok(usages) => Ok(Field::available(usages.contains(&caps.usage), source(caps))),
                 Err(status) => Ok(Field::unavailable(format!(
                     "HID parse failed: 0x{status:08X}"
                 ))),
             },
-            Err(code) if is_disconnect(code) => Err(HidError::Disconnected(code)),
+            Err(code) if is_disconnect(*code) => Err(HidError::Disconnected(*code)),
             Err(code) => Ok(Field::unavailable(format!(
                 "report 0x{:02X} read failed: {code}",
                 caps.report_id
@@ -426,21 +442,25 @@ impl HidDevice {
         &self,
         caps: FieldCaps,
         validate: impl Fn(u32, &str) -> Field<T>,
+        reports: &mut HashMap<u8, Result<Vec<u8>, u32>>,
     ) -> Result<Field<T>, HidError> {
-        match self.read_report(caps.report_id) {
+        let result = reports
+            .entry(caps.report_id)
+            .or_insert_with(|| self.read_report(caps.report_id));
+        match result {
             Ok(report) => match get_value(
                 self.pp,
                 caps.usage_page,
                 caps.link_collection,
                 caps.usage,
-                &report,
+                report.as_slice(),
             ) {
                 Ok(raw) => Ok(validate(raw, &source(caps))),
                 Err(status) => Ok(Field::unavailable(format!(
                     "HID parse failed: 0x{status:08X}"
                 ))),
             },
-            Err(code) if is_disconnect(code) => Err(HidError::Disconnected(code)),
+            Err(code) if is_disconnect(*code) => Err(HidError::Disconnected(*code)),
             Err(code) => Ok(Field::unavailable(format!(
                 "report 0x{:02X} read failed: {code}",
                 caps.report_id
