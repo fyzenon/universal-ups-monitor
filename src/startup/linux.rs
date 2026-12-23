@@ -1,8 +1,8 @@
 //! Linux XDG autostart entry.
 //!
-//! The entry runs the current program with the same config file. It uses
-//! $APPIMAGE when the program runs from an AppImage, so the entry points at
-//! the AppImage file, not at the temporary mount path.
+//! The entry runs the current program with the same config file and
+//! `--startup`. It uses $APPIMAGE when the program runs from an AppImage, so
+//! the entry points at the AppImage file, not at the temporary mount path.
 
 use std::path::{Path, PathBuf};
 
@@ -64,7 +64,7 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
 
 fn desktop_entry(exe: &Path, config: &Path) -> Result<String, String> {
     let exec = format!(
-        "{} --config {}",
+        "{} --config {} --startup",
         quote_exec_arg(exe)?,
         quote_exec_arg(config)?
     );
@@ -118,7 +118,7 @@ mod tests {
         assert!(entry.contains("Terminal=false"));
         assert!(entry.contains("X-GNOME-Autostart-enabled=true"));
         assert!(entry.contains(
-            "Exec=\"/opt/UPS Monitor/ups-monitor\" --config \"/home/me/My UPS/ups-monitor.conf\""
+            "Exec=\"/opt/UPS Monitor/ups-monitor\" --config \"/home/me/My UPS/ups-monitor.conf\" --startup"
         ));
     }
 

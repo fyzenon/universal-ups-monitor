@@ -1011,7 +1011,8 @@ fn prepare_update(info: &ReleaseInfo) -> Result<PreparedUpdate, String> {
         let helper = root.join("ups-monitor-helper.exe");
         fs::copy(&exe, &helper)
             .map_err(|e| format!("cannot prepare the update helper: {e}"))?;
-        let args = std::env::args().skip(1).collect::<Vec<_>>();
+        let original_args = std::env::args().skip(1).collect::<Vec<_>>();
+        let args = crate::startup::restart_args(&original_args);
         Ok(PreparedUpdate {
             helper,
             root: root.clone(),
@@ -1350,7 +1351,8 @@ fn prepare_update(info: &ReleaseInfo) -> Result<PreparedUpdate, String> {
         std::process::id()
     ));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let original_args = std::env::args().skip(1).collect::<Vec<_>>();
+    let args = crate::startup::restart_args(&original_args);
     let script = linux_update_script(
         std::process::id(),
         &staged,

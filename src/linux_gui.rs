@@ -107,6 +107,7 @@ pub fn run(
     tx: Sender<Command>,
     rx: Receiver<Snapshot>,
     shutting_down: Arc<AtomicBool>,
+    launched_by_startup: bool,
 ) -> Result<(), String> {
     let (tray_tx, tray_rx) = std::sync::mpsc::channel();
     let tray = LinuxTray {
@@ -121,8 +122,14 @@ pub fn run(
         }
     };
     let tray_available = tray_handle.is_some();
-    // Do not hide the window when there is no tray icon to reopen it with.
-    let initial_hidden = config.start_with_os && config.start_minimized && tray_available;
+    // Hide only from the autostart entry, and never without a tray icon to
+    // reopen the window with.
+    let initial_hidden = crate::startup::should_start_hidden(
+        launched_by_startup,
+        config.start_with_os,
+        config.start_minimized,
+    ) && tray_available;
+    crate::startup::set_started_hidden(initial_hidden);
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -313,6 +320,7 @@ impl LinuxApp {
     }
 
     fn show_window(&mut self, ctx: &egui::Context) {
+        crate::startup::mark_window_shown();
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }

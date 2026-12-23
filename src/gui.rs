@@ -55,7 +55,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
     WM_DRAWITEM, WM_ERASEBKGND, WM_GETICON, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_NCCREATE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE,
-    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
+    WM_SHOWWINDOW, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
     WS_EX_DLGMODALFRAME, WS_MINIMIZEBOX, SM_CXSCREEN, SM_CYSCREEN, WS_OVERLAPPED, WS_POPUP,
     WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE,
 };
@@ -745,6 +745,7 @@ impl App {
     }
 
     fn show_window(&self) {
+        crate::startup::mark_window_shown();
         unsafe {
             if IsIconic(self.hwnd) != 0 {
                 ShowWindow(self.hwnd, SW_RESTORE);
@@ -1533,6 +1534,7 @@ pub fn run(
     tx: Sender<Command>,
     rx: Receiver<Snapshot>,
     shutting_down: Arc<AtomicBool>,
+    launched_by_startup: bool,
 ) -> Result<(), String> {
     if config.start_with_os {
         let _ = crate::startup::refresh(&config_path);
@@ -1574,6 +1576,12 @@ pub fn run(
         let real_shutdown = config.enable_shutdown && !config.dry_run;
         let start_with_os = config.start_with_os;
         let start_minimized = config.start_with_os && config.start_minimized;
+        let start_hidden = crate::startup::should_start_hidden(
+            launched_by_startup,
+            config.start_with_os,
+            config.start_minimized,
+        );
+        crate::startup::set_started_hidden(start_hidden);
         let auto_check_updates = config.auto_check_updates;
         let notify_when_on_battery = config.notify_when_on_battery;
         let debug_logging = config.debug_logging;
@@ -1660,7 +1668,7 @@ pub fn run(
         }
         SetTimer(hwnd, TIMER_ID, 1000, None);
         app.maybe_auto_update_check();
-        if !app.config.start_minimized || !app.config.start_with_os {
+        if !start_hidden {
             ShowWindow(hwnd, SW_SHOW);
             UpdateWindow(hwnd);
         }
@@ -1821,6 +1829,12 @@ unsafe extern "system" fn main_proc(
     let app = &mut *app_ptr;
 
     match msg {
+        WM_SHOWWINDOW => {
+            if wparam != 0 {
+                crate::startup::mark_window_shown();
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_CLOSE => {
             app.hide_window();
             0

@@ -123,8 +123,10 @@ need an AppIndicator or StatusNotifier extension. If no tray host is
 available, the app warns and keeps the window usable.
 
 **Start with Linux** writes `~/.config/autostart/ups-monitor.desktop` when you
-save the setting. **Start minimized to tray** starts with only the tray icon.
-Both settings need no administrator rights.
+save the setting. The entry passes `--startup`. **Start minimized to tray**
+starts hidden in the tray only when the autostart entry launches the app; a
+manual launch always shows the window. Both settings need no administrator
+rights.
 
 When the app runs from an AppImage, the autostart entry must use the AppImage
 path, not the temporary mounted binary. The Linux startup code uses the

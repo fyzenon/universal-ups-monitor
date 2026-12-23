@@ -39,6 +39,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
     let mut status_path: Option<PathBuf> = None;
     let mut interval: Option<u64> = None;
     let mut mode = Mode::Gui;
+    let mut startup_launch = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -54,6 +55,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
             "--test" => mode = Mode::Test,
             "--once" => mode = Mode::Once,
             "--gui" | "--tray" => mode = Mode::Gui,
+            "--startup" => startup_launch = true,
             "--monitor" => mode = Mode::Monitor,
             "--config" => {
                 i += 1;
@@ -175,6 +177,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         command_tx,
         snapshot_rx,
         shutting_down,
+        startup_launch,
     );
     #[cfg(target_os = "linux")]
     let gui_result = ups_monitor::linux_gui::run(
@@ -183,6 +186,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         command_tx,
         snapshot_rx,
         shutting_down,
+        startup_launch,
     );
     // The GUI closed: tell the worker to stop and wait for it.
     stop.store(true, Ordering::SeqCst);
@@ -227,7 +231,7 @@ fn init_windows_console(args: &[String]) {
                 i += 2;
                 continue;
             }
-            "--gui" | "--tray" => {}
+            "--gui" | "--tray" | "--startup" => {}
             _ => cli = true,
         }
         i += 1;
@@ -288,7 +292,7 @@ fn print_usage() {
         "Universal UPS Monitor {} - USB HID UPS monitor
 
 Usage:
-  ups-monitor [--config PATH] [--test | --once | --monitor] [--interval SECONDS] [--log PATH] [--status PATH]
+  ups-monitor [--config PATH] [--startup] [--test | --once | --monitor] [--interval SECONDS] [--log PATH] [--status PATH]
 
 Modes:
   (default)   GUI window and tray icon
@@ -300,6 +304,7 @@ Modes:
 
 Options:
   --config PATH   config file (default: ups-monitor.conf if present)
+  --startup       used by the startup entry; hides the window only when start_with_os and start_minimized are on
   --interval N    poll interval in seconds (overrides config)
   --log PATH      log file path, used when debug logging is on (overrides config)
   --status PATH   status file path, used when debug logging is on (overrides config)

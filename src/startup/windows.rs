@@ -18,8 +18,8 @@ const VALUE_NAME: &str = "UPS Monitor";
 
 /// Add or remove the current-user startup entry.
 ///
-/// The entry runs this executable with the same config file. This changes
-/// only HKEY_CURRENT_USER; it needs no administrator rights. The GUI calls
+/// The entry runs this executable with the same config file and `--startup`.
+/// This changes only HKEY_CURRENT_USER; it needs no administrator rights. The GUI calls
 /// this only when its startup checkbox changes. Removing the entry also
 /// removes the Task Manager approval flag, so Windows does not keep showing a
 /// stale startup item. Enabling resets the approval flag. Task Manager can
@@ -226,7 +226,7 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
 
 fn command_for(exe: &Path, config: &Path) -> String {
     format!(
-        "\"{}\" --config \"{}\"",
+        "\"{}\" --config \"{}\" --startup",
         exe.display(),
         config.display()
     )
@@ -251,7 +251,7 @@ mod tests {
         );
         assert_eq!(
             command,
-            "\"C:\\Program Files\\UPS\\ups-monitor.exe\" --config \"C:\\Users\\me\\ups-monitor.conf\""
+            "\"C:\\Program Files\\UPS\\ups-monitor.exe\" --config \"C:\\Users\\me\\ups-monitor.conf\" --startup"
         );
     }
 
@@ -264,7 +264,7 @@ mod tests {
             "wscript.exe \"C:\\Users\\me\\ups-monitor.vbs\""
         ));
         assert!(!is_legacy_wrapper(
-            "\"C:\\Users\\me\\ups-monitor.exe\" --config \"C:\\Users\\me\\ups-monitor.conf\""
+            "\"C:\\Users\\me\\ups-monitor.exe\" --config \"C:\\Users\\me\\ups-monitor.conf\" --startup"
         ));
         assert!(!is_legacy_wrapper(
             "powershell.exe -File C:\\Users\\me\\other.ps1"
@@ -294,7 +294,7 @@ mod tests {
             write_value(
                 &key,
                 VALUE_NAME,
-                "\"C:\\Temp\\ups-monitor.exe\" --config \"C:\\Temp\\ups-monitor.conf\"",
+                "\"C:\\Temp\\ups-monitor.exe\" --config \"C:\\Temp\\ups-monitor.conf\" --startup",
             )
             .unwrap();
 
