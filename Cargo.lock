@@ -2654,7 +2654,7 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "ups-monitor"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "eframe",
  "flate2",
