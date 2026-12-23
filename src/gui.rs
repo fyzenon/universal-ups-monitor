@@ -1536,6 +1536,8 @@ pub fn run(
     shutting_down: Arc<AtomicBool>,
     launched_by_startup: bool,
 ) -> Result<(), String> {
+    let launched_by_startup =
+        launched_by_startup || crate::startup::launched_from_startup_entry();
     if config.start_with_os {
         let _ = crate::startup::refresh(&config_path);
     }

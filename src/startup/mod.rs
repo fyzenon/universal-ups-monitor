@@ -1,7 +1,7 @@
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{refresh, set_enabled};
+pub use windows::{launched_from_startup_entry, refresh, set_enabled};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -10,8 +10,10 @@ pub use linux::set_enabled;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Hide the window only when the startup entry launches the app and the
-/// config asks for a hidden start. A direct launch always shows the window.
+/// Hide the window only when a startup entry launched the app (the `--startup`
+/// flag, or a launch the app recognized as coming from a Windows startup
+/// entry) and the config asks for a hidden start. A direct launch always shows
+/// the window.
 pub fn should_start_hidden(
     launched_by_startup: bool,
     start_with_os: bool,
@@ -40,12 +42,19 @@ pub fn restart_keeps_startup(started_hidden: bool, window_shown: bool) -> bool {
 }
 
 /// Remove `--startup` from restart arguments unless the hidden start is still
-/// active. A window that the user opened stays visible after an update.
+/// active. Add `--startup` when the app started hidden without the flag (for
+/// example from an old startup entry) so the restarted app stays hidden too.
+/// A window that the user opened stays visible after an update.
 pub fn filter_restart_args(args: &[String], keep_startup: bool) -> Vec<String> {
-    args.iter()
+    let mut out: Vec<String> = args
+        .iter()
         .filter(|arg| keep_startup || arg.as_str() != "--startup")
         .cloned()
-        .collect()
+        .collect();
+    if keep_startup && !out.iter().any(|arg| arg == "--startup") {
+        out.push("--startup".to_string());
+    }
+    out
 }
 
 /// Arguments for the restarted app after an update.
@@ -84,5 +93,22 @@ mod tests {
         assert!(restart_keeps_startup(true, false));
         assert!(!restart_keeps_startup(true, true));
         assert!(!restart_keeps_startup(false, false));
+    }
+
+    #[test]
+    fn restart_adds_startup_flag_when_hidden_without_it() {
+        let args = vec![
+            "--config".to_string(),
+            "C:\\Users\\me\\ups-monitor.conf".to_string(),
+        ];
+        assert_eq!(
+            filter_restart_args(&args, true),
+            vec![
+                "--config".to_string(),
+                "C:\\Users\\me\\ups-monitor.conf".to_string(),
+                "--startup".to_string()
+            ]
+        );
+        assert_eq!(filter_restart_args(&args, false), args);
     }
 }

@@ -42,12 +42,17 @@ telemetry. It uses the network only to check GitHub Releases for updates.
   shutdown** in the window.
 - **Start with OS**: on Windows, a current-user Run entry starts
   `ups-monitor.exe` directly with `--startup` (no PowerShell, no wrapper
-  script). At startup the app repairs a missing or stale entry path and removes
-  old PowerShell or script wrappers for the app. Task Manager can still enable
-  or disable the startup item. On Linux, an XDG autostart entry passes
-  `--startup` too.
+  script). At startup the app repairs a missing or stale entry path, rewrites
+  an old entry that has no `--startup` in the correct form, and removes old
+  PowerShell or script wrappers for the app. Task Manager can still enable or
+  disable the startup item. On Linux, an XDG autostart entry passes `--startup`
+  too.
 - **Start minimized to tray**: start hidden in the tray, with no window, when
-  the startup entry launches the app. A manual launch always shows the window.
+  the startup entry launches the app. The app also recognizes a logon launch
+  from an old Run entry or Startup folder item that has no `--startup`, so the
+  window stays hidden at logon and the entry is repaired to include
+  `--startup`. A manual launch always shows the window. An update that restarts
+  the app while it is still hidden keeps the hidden start.
 - **Updates**: checks GitHub Releases at startup and every 24 hours. It
   downloads a newer release, verifies the release asset SHA-256 digest,
   applies it, and restarts. On Windows this uses WinHTTP and built-in ZIP
@@ -57,8 +62,9 @@ telemetry. It uses the network only to check GitHub Releases for updates.
   log or status files are created while it runs.
 - **Command-line modes**: `--once`, `--test`, `--monitor`, `--config`,
   `--startup`, `--help`, and `--version`. `--once` and `--test` are always
-  read-only. `--startup` is for the startup entry and never hides a manual
-  launch.
+  read-only. `--startup` is for the startup entry; a logon launch from an old
+  startup entry without the flag is also detected. A manual launch always
+  shows the window.
 
 ## Supported UPS models and protocols
 
@@ -158,8 +164,8 @@ SHA-256 hashes for both files are in the release notes.
    - **Updates**: automatic update checks and **Check For Updates**.
    - **Debug**: **Debug Logging**, off by default.
 4. On the main window, turn on **Start with Windows** (or **Start with Linux**)
-   and optionally **Start minimized to tray** (hidden only when the startup
-   entry starts the app), then click **Save settings**.
+   and optionally **Start minimized to tray** (hidden at logon when the startup
+   entry or an old startup entry starts the app), then click **Save settings**.
 5. Automatic shutdown is off by default. Read [Safety](#safety) first, then
    enable the threshold and choose **Real shutdown**, or leave **Log only** to
    test. Closing the window hides it; the tray icon stays. Right-click the
@@ -185,7 +191,7 @@ writes the same file (comments are not kept). Relative `log_path` and
 | `dry_run` | `true` | Never shut down. With Debug Logging on, logs "would shut down". |
 | `enable_shutdown` | `false` | Explicit switch for real shutdown. Requires `dry_run = false`. |
 | `start_with_os` | `false` | Start with Windows (Run entry) or Linux (XDG autostart). `start_with_windows` is accepted as a legacy alias. |
-| `start_minimized` | `false` | Start hidden in the tray when the startup entry launches the app (`--startup`). A manual launch always shows the window. |
+| `start_minimized` | `false` | Start hidden in the tray when the startup entry launches the app (`--startup`, or a detected logon launch from an old startup entry). A manual launch always shows the window. |
 | `auto_check_updates` | `true` | Check GitHub Releases at startup and every 24 hours. A found update is downloaded, verified, applied, and restarted. |
 | `notify_when_on_battery` | `true` | Windows: show a notification and play the notification sound when the UPS switches to battery. Fires once on the change to on-battery, not on every poll. This is the **Notify When On Battery** toggle in App Settings. |
 | `debug_logging` | `false` | Write the log and status files while the app runs. When off, no log or status files are created or written. |
@@ -233,7 +239,8 @@ The GUI shows `dry_run` and `enable_shutdown` as one choice: **Log only** sets
 | Readings show **STALE** or **UNAVAILABLE** | The USB cable may be loose or the device stopped answering. No shutdown can trigger until a complete, fresh read returns. |
 | No on-battery notification | On Windows, check that **Notify When On Battery** is on in **App Settings** (default on) and that `notify_when_on_battery = true` is not overridden in the config. Check **Windows Settings > System > Notifications**; when notifications are off, the app plays the system alert sound instead. Check volume and the Windows sound scheme. The alert fires only when the state changes to on-battery. |
 | No sound with the notification | Check the Windows notification sound setting and your volume. If toasts are disabled, the app uses the system alert sound. |
-| Start with Windows does not start the app | Check **Task Manager > Startup Apps** for **UPS Monitor** and enable it. The Run entry runs `ups-monitor.exe --config <path> --startup` directly — no PowerShell and no wrapper script. The window starts hidden only when this entry starts the app and **Start minimized to tray** is on. At startup the app repairs a stale or missing entry path and removes old wrapper entries. |
+| Start with Windows does not start the app | Check **Task Manager > Startup Apps** for **UPS Monitor** and enable it. The Run entry runs `ups-monitor.exe --config <path> --startup` directly — no PowerShell and no wrapper script. The window starts hidden when the startup entry or an old startup entry without `--startup` starts the app and **Start minimized to tray** is on. At startup the app repairs a stale or missing entry path, rewrites an old entry without `--startup`, and removes old wrapper entries. |
+| Window opens at logon or a manual launch stays hidden | On Windows, **Start minimized to tray** hides the window when the launch comes from the startup entry. The app recognizes the current Run entry (`--startup`), an old Run entry without `--startup` with the same arguments, and a bare Run entry or Startup folder item that starts right after the shell starts at logon. A manual launch, such as a double-click on `ups-monitor.exe`, always shows the window. To check the logon behavior, sign out and sign in again, then look for the tray icon and no window. |
 | Automatic shutdown does not trigger | Check the shutoff threshold is set, **Enable automatic shutdown** is on, and **Real shutdown** is selected (or `dry_run = false` and `enable_shutdown = true`). The reading must be complete and fresh, AC absent, charge at or below the threshold, and the latch not engaged. Use Debug Logging and **Log only** to see the decision. |
 | Shutdown request fails | On Windows the process may lack shutdown privilege; run elevated. On Linux the `shutdown` command may need root or a polkit rule. Use **Cancel shutdown** if a warning is pending. |
 | Update check or update fails | The app needs network access to GitHub. The app folder must be writable because an update replaces program files there; user config and logs are kept. Updates require a matching SHA-256 digest from the release. Try **Check For Updates** in App Settings. |

@@ -31,7 +31,9 @@ dry_run = true
 enable_shutdown = false
 
 # Start the app when you sign in. start_minimized starts hidden in the tray
-# area when start_with_os is also on and the startup entry starts the app. A
+# area when start_with_os is also on and the startup entry starts the app. On
+# Windows the app also detects a logon launch from an old Run entry or Startup
+# folder item without --startup and rewrites the Run entry with --startup. A
 # manual launch always shows the window. The GUI edits these too. Windows
 # writes a current-user Run entry that starts ups-monitor.exe directly with
 # --startup; Linux writes an XDG autostart entry.

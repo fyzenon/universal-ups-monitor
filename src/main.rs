@@ -91,8 +91,12 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         Some(guard) => guard,
         None => {
             eprintln!("ups-monitor is already running");
+            // A second logon launch (for example a Run entry plus a Startup
+            // folder item) must not show the window of the hidden instance.
             #[cfg(windows)]
-            if mode == Mode::Gui {
+            if mode == Mode::Gui
+                && !(startup_launch || ups_monitor::startup::launched_from_startup_entry())
+            {
                 ups_monitor::gui::activate_existing();
             }
             return Ok(());
@@ -304,7 +308,7 @@ Modes:
 
 Options:
   --config PATH   config file (default: ups-monitor.conf if present)
-  --startup       used by the startup entry; hides the window only when start_with_os and start_minimized are on
+  --startup       used by the startup entry; hides the window only when start_with_os and start_minimized are on (an old startup entry without it is detected too)
   --interval N    poll interval in seconds (overrides config)
   --log PATH      log file path, used when debug logging is on (overrides config)
   --status PATH   status file path, used when debug logging is on (overrides config)
