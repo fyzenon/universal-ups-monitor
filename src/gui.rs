@@ -29,6 +29,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HGDIOBJ, HFONT, OUT_DEFAULT_PRECIS,
     PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED};
@@ -36,8 +37,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, SetFocus, VK_ESCAPE, VK_RETURN,
 };
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
@@ -49,7 +50,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
     TrackPopupMenu, TranslateMessage, BS_OWNERDRAW, CREATESTRUCTW, ES_AUTOHSCROLL, ES_NUMBER,
     GWLP_USERDATA, ICONINFO, DI_NORMAL, ICON_BIG, ICON_SMALL, IDC_ARROW, IDCANCEL, IDOK,
-    MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, MSG, SW_HIDE, SW_RESTORE, SW_SHOW,
+    MB_ICONERROR, MB_ICONEXCLAMATION, MB_OK, MF_SEPARATOR, MF_STRING, MSG, SW_HIDE, SW_RESTORE, SW_SHOW,
     TPM_BOTTOMALIGN,
     TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
     WM_DRAWITEM, WM_ERASEBKGND, WM_GETICON, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
@@ -67,6 +68,7 @@ use crate::update::{UpdateEvent, UpdateHandle};
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHUTDOWN_DONE: u32 = WM_APP + 3;
 const WM_SNAPSHOT: u32 = WM_APP + 4;
+const WM_ON_BATTERY: u32 = WM_APP + 5;
 const TIMER_ID: usize = 1;
 const TRAY_ID: u32 = 1;
 
@@ -84,6 +86,7 @@ const ID_START_MINIMIZED: usize = 123;
 const ID_UPDATE_AUTO: usize = 125;
 const ID_UPDATE_CHECK: usize = 126;
 const ID_DEBUG_LOGGING: usize = 130;
+const ID_NOTIFY_ON_BATTERY: usize = 131;
 const ID_MENU: usize = 132;
 const ID_MENU_ITEM: usize = 133;
 const ID_BACK: usize = 135;
@@ -115,6 +118,7 @@ const SETTINGS_CONTROLS: &[usize] = &[
     ID_THEME_SYSTEM,
     ID_UPDATE_AUTO,
     ID_UPDATE_CHECK,
+    ID_NOTIFY_ON_BATTERY,
     ID_DEBUG_LOGGING,
     ID_BACK,
 ];
@@ -138,6 +142,7 @@ const ALL_CONTROLS: &[usize] = &[
     ID_THEME_SYSTEM,
     ID_UPDATE_AUTO,
     ID_UPDATE_CHECK,
+    ID_NOTIFY_ON_BATTERY,
     ID_DEBUG_LOGGING,
     ID_BACK,
 ];
@@ -275,6 +280,8 @@ struct SettingsLayout {
     heading: Bounds,
     appearance: Bounds,
     theme_buttons: [Bounds; 3],
+    notifications: Bounds,
+    notify_on_battery: Bounds,
     updates: Bounds,
     update_auto: Bounds,
     update_check: Bounds,
@@ -306,16 +313,20 @@ fn settings_layout(client_width: i32) -> SettingsLayout {
             34,
         ),
     ];
-    let updates = Bounds::new(card_x, 252, width, 136);
+    let notifications = Bounds::new(card_x, 252, width, 100);
+    let notify_on_battery = Bounds::new(card_x + 18, notifications.y + 34, width - 36, 26);
+    let updates = Bounds::new(card_x, 362, width, 136);
     let update_auto = Bounds::new(card_x + 18, updates.y + 34, width - 36, 26);
     let update_check = Bounds::new(card_x + 18, updates.y + 68, 180, 32);
-    let debug = Bounds::new(card_x, 398, width, 104);
+    let debug = Bounds::new(card_x, 508, width, 104);
     let debug_logging = Bounds::new(card_x + 18, debug.y + 34, width - 36, 26);
-    let back = Bounds::new(card_x, 514, 170, 32);
+    let back = Bounds::new(card_x, 622, 170, 32);
     SettingsLayout {
         heading,
         appearance,
         theme_buttons,
+        notifications,
+        notify_on_battery,
         updates,
         update_auto,
         update_check,
@@ -642,6 +653,7 @@ struct App {
     start_with_os: bool,
     start_minimized: bool,
     auto_check_updates: bool,
+    notify_when_on_battery: bool,
     debug_logging: bool,
 }
 
@@ -977,6 +989,7 @@ impl App {
             }
             move_child(self.hwnd, ID_UPDATE_AUTO, settings.update_auto);
             move_child(self.hwnd, ID_UPDATE_CHECK, settings.update_check);
+            move_child(self.hwnd, ID_NOTIFY_ON_BATTERY, settings.notify_on_battery);
             move_child(self.hwnd, ID_DEBUG_LOGGING, settings.debug_logging);
             move_child(self.hwnd, ID_BACK, settings.back);
         }
@@ -1038,6 +1051,7 @@ impl App {
         self.start_with_os = c.start_with_os;
         self.start_minimized = c.start_with_os && c.start_minimized;
         self.auto_check_updates = c.auto_check_updates;
+        self.notify_when_on_battery = c.notify_when_on_battery;
         self.debug_logging = c.debug_logging;
         set_text(
             self.hwnd,
@@ -1075,6 +1089,7 @@ impl App {
         c.start_with_os = self.start_with_os;
         c.start_minimized = self.start_with_os && self.start_minimized;
         c.auto_check_updates = self.auto_check_updates;
+        c.notify_when_on_battery = self.notify_when_on_battery;
         c.debug_logging = self.debug_logging;
         c.validate()?;
         Ok(c)
@@ -1364,6 +1379,27 @@ impl App {
         self.invalidate_controls(&[ID_DEBUG_LOGGING]);
     }
 
+    fn toggle_notify_on_battery(&mut self) {
+        self.notify_when_on_battery = !self.notify_when_on_battery;
+        let enabled = self.notify_when_on_battery;
+        if enabled != self.config.notify_when_on_battery {
+            let mut updated = self.config.clone();
+            updated.notify_when_on_battery = enabled;
+            if let Err(e) = Config::save(&self.config_path, &updated) {
+                self.notify_when_on_battery = self.config.notify_when_on_battery;
+                self.alert(
+                    "Notification setting not saved",
+                    &format!("Cannot write {}: {e}", self.config_path.display()),
+                    DialogKind::Error,
+                );
+            } else {
+                self.config = updated.clone();
+                let _ = self.tx.send(Command::SaveConfig(updated));
+            }
+        }
+        self.invalidate_controls(&[ID_NOTIFY_ON_BATTERY]);
+    }
+
     fn start_update_check(&mut self) {
         if self.update_busy {
             return;
@@ -1539,6 +1575,7 @@ pub fn run(
         let start_with_os = config.start_with_os;
         let start_minimized = config.start_with_os && config.start_minimized;
         let auto_check_updates = config.auto_check_updates;
+        let notify_when_on_battery = config.notify_when_on_battery;
         let debug_logging = config.debug_logging;
 
         let mut app = Box::new(App {
@@ -1570,6 +1607,7 @@ pub fn run(
             start_with_os,
             start_minimized,
             auto_check_updates,
+            notify_when_on_battery,
             debug_logging,
         });
 
@@ -1713,6 +1751,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut c_void, fonts: &Fonts) {
     add_button(ID_THEME_SYSTEM, "System", ownerdraw);
     add_button(ID_UPDATE_AUTO, "Automatically Check For Updates", ownerdraw);
     add_button(ID_UPDATE_CHECK, "Check For Updates", ownerdraw);
+    add_button(ID_NOTIFY_ON_BATTERY, "Notify When On Battery", ownerdraw);
     add_button(ID_DEBUG_LOGGING, "Debug Logging", ownerdraw);
     add_button(ID_BACK, "Back to Monitor", ownerdraw);
 }
@@ -1878,6 +1917,10 @@ unsafe extern "system" fn main_proc(
             }
             0
         }
+        WM_ON_BATTERY => {
+            show_on_battery_notification(app);
+            0
+        }
         WM_TRAY => {
             let event = lparam as u32;
             if event == WM_LBUTTONUP {
@@ -1910,6 +1953,7 @@ unsafe extern "system" fn main_proc(
                 ID_START_WITH_WINDOWS => app.toggle_start_with_windows(),
                 ID_START_MINIMIZED => app.toggle_start_minimized(),
                 ID_UPDATE_AUTO => app.toggle_update_auto(),
+                ID_NOTIFY_ON_BATTERY => app.toggle_notify_on_battery(),
                 ID_DEBUG_LOGGING => app.toggle_debug_logging(),
                 ID_SHUTDOWN_NOW => app.request_shutdown(),
                 ID_CANCEL_SHUTDOWN => app.cancel_shutdown(),
@@ -2406,6 +2450,33 @@ fn draw_settings_page(c: &Canvas, app: &App, w: i32, h: i32) {
         DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
     );
 
+    let notifications = layout.notifications;
+    c.round(notifications, 10, p.surface, p.border, 1);
+    c.text(
+        "Notifications",
+        Bounds::new(
+            notifications.x + 18,
+            notifications.y + 10,
+            notifications.w - 36,
+            22,
+        ),
+        fonts.section,
+        p.text,
+        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+    );
+    c.text(
+        "Show a notification with sound when the UPS switches to battery.",
+        Bounds::new(
+            notifications.x + 18,
+            notifications.y + 66,
+            notifications.w - 36,
+            28,
+        ),
+        fonts.small,
+        p.muted,
+        DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS,
+    );
+
     let updates = layout.updates;
     c.round(updates, 10, p.surface, p.border, 1);
     c.text(
@@ -2447,7 +2518,7 @@ fn draw_settings_page(c: &Canvas, app: &App, w: i32, h: i32) {
         DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS,
     );
 
-    draw_footer(c, app, w, h, 560);
+    draw_footer(c, app, w, h, 662);
 }
 
 unsafe fn draw_owned_button(app: &App, dis: &DRAWITEMSTRUCT) -> LRESULT {
@@ -2615,6 +2686,15 @@ unsafe fn draw_owned_button(app: &App, dis: &DRAWITEMSTRUCT) -> LRESULT {
             app.fonts.label,
             "Debug Logging",
             app.debug_logging,
+            disabled,
+        ),
+        ID_NOTIFY_ON_BATTERY => draw_toggle_row(
+            &c,
+            &p,
+            bounds,
+            app.fonts.label,
+            "Notify When On Battery",
+            app.notify_when_on_battery,
             disabled,
         ),
         ID_MODE_LOG => draw_segmented_button(
@@ -3076,6 +3156,78 @@ unsafe fn center_on_parent(parent: HWND, width: i32, height: i32) -> (i32, i32) 
     )
 }
 
+fn read_hkcu_dword(subkey: &str, name: &str) -> Option<u32> {
+    unsafe {
+        let subkey = wide(subkey);
+        let name = wide(name);
+        let mut value: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let status = RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            &mut value as *mut u32 as *mut c_void,
+            &mut size,
+        );
+        if status == 0 {
+            Some(value)
+        } else {
+            None
+        }
+    }
+}
+
+fn notifications_disabled() -> bool {
+    read_hkcu_dword(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications",
+        "ToastEnabled",
+    ) == Some(0)
+        || read_hkcu_dword(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings",
+            "NOC_GLOBAL_SETTING_TOASTS_ENABLED",
+        ) == Some(0)
+}
+
+fn set_info_text(dest: &mut [u16], text: &str) {
+    let units: Vec<u16> = text
+        .encode_utf16()
+        .take(dest.len().saturating_sub(1))
+        .collect();
+    for (slot, unit) in dest.iter_mut().zip(units.iter()) {
+        *slot = *unit;
+    }
+    if let Some(end) = dest.get_mut(units.len()) {
+        *end = 0;
+    }
+}
+
+fn play_system_sound() {
+    unsafe {
+        MessageBeep(MB_ICONEXCLAMATION);
+    }
+}
+
+fn show_on_battery_notification(app: &App) {
+    if !app.tray_added || notifications_disabled() {
+        play_system_sound();
+        return;
+    }
+    let mut nid = notify_data(app.hwnd);
+    nid.uFlags = NIF_INFO;
+    set_info_text(&mut nid.szInfoTitle, "UPS on battery");
+    set_info_text(
+        &mut nid.szInfo,
+        "AC power lost. The UPS is running on battery.",
+    );
+    nid.dwInfoFlags = NIIF_INFO;
+    let shown = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) } != 0;
+    if !shown {
+        play_system_sound();
+    }
+}
+
 fn notify_data(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -3233,6 +3385,16 @@ pub fn post_snapshot_ready() {
     }
 }
 
+/// Post an on-battery alert request to the GUI thread.
+pub fn notify_on_battery() {
+    let hwnd = MAIN_HWND.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        unsafe {
+            PostMessageW(hwnd as HWND, WM_ON_BATTERY, 0, 0);
+        }
+    }
+}
+
 /// Post a "shutdown request accepted" message to the GUI thread.
 pub fn post_shutdown_done() {
     let hwnd = MAIN_HWND.load(Ordering::SeqCst);
@@ -3282,6 +3444,7 @@ mod tests {
         c.enable_shutdown = true;
         c.start_with_os = true;
         c.start_minimized = true;
+        c.notify_when_on_battery = false;
         c.theme = AppTheme::Dark;
         Config::save(&path, &c).unwrap();
         let loaded = Config::from_file(&path).unwrap();
@@ -3297,7 +3460,9 @@ mod tests {
         assert!(monitor.status.x >= MARGIN_X);
         assert!(monitor.metrics[2].right() <= width - MARGIN_X);
         let settings = settings_layout(width);
-        assert!(settings.back.bottom() <= 560);
+        assert!(settings.back.bottom() <= MIN_TRACK_HEIGHT - 60);
+        assert!(settings.notifications.bottom() <= settings.updates.y);
+        assert!(settings.updates.bottom() <= settings.debug.y);
         assert!(settings.theme_buttons[2].right() <= settings.appearance.right() - 18);
     }
 }

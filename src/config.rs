@@ -35,6 +35,7 @@ pub struct Config {
     pub start_with_os: bool,
     pub start_minimized: bool,
     pub auto_check_updates: bool,
+    pub notify_when_on_battery: bool,
     pub debug_logging: bool,
     pub theme: AppTheme,
     pub latch_reset_seconds: u64,
@@ -55,6 +56,7 @@ impl Default for Config {
             start_with_os: false,
             start_minimized: false,
             auto_check_updates: true,
+            notify_when_on_battery: true,
             debug_logging: false,
             theme: AppTheme::System,
             latch_reset_seconds: 60,
@@ -115,6 +117,9 @@ impl Config {
                 }
                 "start_minimized" => cfg.start_minimized = parse_bool(value, key, idx)?,
                 "auto_check_updates" => cfg.auto_check_updates = parse_bool(value, key, idx)?,
+                "notify_when_on_battery" => {
+                    cfg.notify_when_on_battery = parse_bool(value, key, idx)?
+                }
                 "debug_logging" => cfg.debug_logging = parse_bool(value, key, idx)?,
                 "theme" => cfg.theme = parse_theme(value, key, idx)?,
                 "latch_reset_seconds" => {
@@ -145,6 +150,7 @@ impl Config {
              start_with_os = {}\n\
              start_minimized = {}\n\
              auto_check_updates = {}\n\
+             notify_when_on_battery = {}\n\
              debug_logging = {}\n\
              theme = {}\n\
              latch_reset_seconds = {}\n\
@@ -162,6 +168,7 @@ impl Config {
             c.start_with_os,
             c.start_minimized,
             c.auto_check_updates,
+            c.notify_when_on_battery,
             c.debug_logging,
             c.theme.as_str(),
             c.latch_reset_seconds,

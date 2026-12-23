@@ -268,12 +268,13 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
                         logger.log(
                             "INFO",
                             &format!(
-                                "settings saved: threshold={:?} delay={}s warning={}s dry_run={} enable_shutdown={} debug_logging={}",
+                                "settings saved: threshold={:?} delay={}s warning={}s dry_run={} enable_shutdown={} notify_when_on_battery={} debug_logging={}",
                                 config.shutdown_threshold_percent,
                                 config.shutdown_delay_seconds,
                                 config.shutdown_warning_seconds,
                                 config.dry_run,
                                 config.enable_shutdown,
+                                config.notify_when_on_battery,
                                 config.debug_logging
                             ),
                         );
@@ -453,12 +454,23 @@ pub fn run_with(config: Config, mode: Mode, gui: Option<GuiLink>) -> Result<(), 
 
         let summary = reading.summary();
         if last_summary != Some(summary) {
+            let previous_summary = last_summary;
             logger.log(
                 "INFO",
                 &format!("summary changed: {:?} -> {:?}", last_summary, summary),
             );
             if mode == Mode::Monitor {
                 println!("{} summary={} ({})", now_string(false), summary, read_state);
+            }
+            if mode == Mode::Gui
+                && gui.is_some()
+                && crate::notify::should_notify_on_battery(
+                    previous_summary,
+                    summary,
+                    config.notify_when_on_battery,
+                )
+            {
+                crate::notify::on_battery();
             }
             last_summary = Some(summary);
         }

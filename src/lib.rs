@@ -9,6 +9,7 @@ pub mod linux_gui;
 pub mod logging;
 pub mod model;
 pub mod monitor;
+pub mod notify;
 pub mod shutdown;
 pub mod startup;
 pub mod theme;

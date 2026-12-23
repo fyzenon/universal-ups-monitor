@@ -43,6 +43,11 @@ start_minimized = false
 # Manual checks with the Check For Updates button always work.
 auto_check_updates = true
 
+# Windows: show a notification and play the notification sound when the UPS
+# switches to battery power. Fires once when the state changes to on-battery.
+# The toggle is on by default in App Settings.
+notify_when_on_battery = true
+
 # Debug Logging. Off by default. When off, the app does not create or write
 # log or status files while it runs. Turn it on to write the files below.
 debug_logging = false

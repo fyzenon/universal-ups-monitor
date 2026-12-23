@@ -321,6 +321,7 @@ fn config_defaults() {
     assert!(!c.start_with_os);
     assert!(!c.start_minimized);
     assert!(c.auto_check_updates);
+    assert!(c.notify_when_on_battery);
     assert!(!c.debug_logging);
     assert_eq!(c.theme, AppTheme::System);
 }
@@ -337,6 +338,7 @@ enable_shutdown = true
 start_with_os = true
 start_minimized = true
 auto_check_updates = false
+notify_when_on_battery = false
 debug_logging = true
 theme = dark
 latch_reset_seconds = 90
@@ -354,6 +356,7 @@ status_path = a.txt
     assert!(c.start_with_os);
     assert!(c.start_minimized);
     assert!(!c.auto_check_updates);
+    assert!(!c.notify_when_on_battery);
     assert!(c.debug_logging);
     assert_eq!(c.theme, AppTheme::Dark);
     assert_eq!(c.latch_reset_seconds, 90);
@@ -395,6 +398,26 @@ fn config_theme_parses_and_round_trips() {
     c.theme = AppTheme::Dark;
     Config::save(&path, &c).unwrap();
     assert_eq!(Config::from_file(&path).unwrap().theme, AppTheme::Dark);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn config_notify_setting_round_trips() {
+    assert!(Config::from_str("").unwrap().notify_when_on_battery);
+    assert!(!Config::from_str("notify_when_on_battery = no\n")
+        .unwrap()
+        .notify_when_on_battery);
+    let dir = std::env::temp_dir().join(format!(
+        "ups-monitor-notify-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ups-monitor.conf");
+    let mut c = Config::default();
+    c.notify_when_on_battery = false;
+    Config::save(&path, &c).unwrap();
+    assert!(!Config::from_file(&path).unwrap().notify_when_on_battery);
     let _ = fs::remove_dir_all(&dir);
 }
 
