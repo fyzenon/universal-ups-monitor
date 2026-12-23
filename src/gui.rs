@@ -70,8 +70,8 @@ const WM_SHUTDOWN_DONE: u32 = WM_APP + 3;
 const WM_SNAPSHOT: u32 = WM_APP + 4;
 const WM_ON_BATTERY: u32 = WM_APP + 5;
 const TIMER_ID: usize = 1;
-/// Snapshots wake the window with WM_SNAPSHOT. The timer only runs the
-/// daily update check, so 60 s is enough and keeps idle wakeups low.
+/// Snapshots and update events wake the window with messages. The timer
+/// runs the daily update check, so 60 s is enough and keeps idle wakeups low.
 const UPDATE_CHECK_TIMER_MS: u32 = 60_000;
 const TRAY_ID: u32 = 1;
 
@@ -747,6 +747,11 @@ impl App {
         }
     }
 
+    fn refresh_window(&mut self) {
+        self.update_pending_controls();
+        self.invalidate_all();
+    }
+
     fn show_window(&mut self) {
         crate::startup::mark_window_shown();
         unsafe {
@@ -759,8 +764,7 @@ impl App {
         }
         // Snapshots do not repaint a hidden window. Refresh it now so it
         // shows the current state at once.
-        self.update_pending_controls();
-        self.invalidate_all();
+        self.refresh_window();
     }
 
     fn hide_window(&self) {
@@ -1849,6 +1853,7 @@ unsafe extern "system" fn main_proc(
         WM_SHOWWINDOW => {
             if wparam != 0 {
                 crate::startup::mark_window_shown();
+                app.refresh_window();
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -1877,8 +1882,7 @@ unsafe extern "system" fn main_proc(
         WM_SIZE => {
             if IsIconic(hwnd) == 0 {
                 app.layout_controls();
-                app.update_pending_controls();
-                app.invalidate_all();
+                app.refresh_window();
             }
             0
         }
@@ -3394,18 +3398,15 @@ pub fn show_error(text: &str) {
 }
 
 /// Bring the existing GUI window to the front when a second copy starts.
+/// The open command runs the normal show path and refreshes the window, so
+/// a hidden window does not appear with old data or old button state.
 pub fn activate_existing() {
     unsafe {
         let hwnd = FindWindowW(wide(CLASS_MAIN).as_ptr(), std::ptr::null());
         if hwnd.is_null() {
             return;
         }
-        if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, SW_RESTORE);
-        } else {
-            ShowWindow(hwnd, SW_SHOW);
-        }
-        SetForegroundWindow(hwnd);
+        PostMessageW(hwnd, WM_COMMAND, ID_OPEN as WPARAM, 0);
     }
 }
 

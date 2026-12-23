@@ -173,6 +173,9 @@ impl FieldMap {
     }
 }
 
+/// Input reports read during one poll, keyed by report ID.
+type ReportCache = HashMap<u8, Result<Vec<u8>, u32>>;
+
 pub struct HidDevice {
     handle: HANDLE,
     pp: PHIDP_PREPARSED_DATA,
@@ -339,7 +342,7 @@ impl HidDevice {
     pub fn read(&self) -> Result<Reading, HidError> {
         // Several fields can share one report ID. Read each report once per
         // poll so one snapshot needs fewer HID requests and allocations.
-        let mut reports: HashMap<u8, Result<Vec<u8>, u32>> = HashMap::new();
+        let mut reports = ReportCache::new();
         let mut reading = Reading {
             device: self.info.clone(),
             read_at: SystemTime::now(),
@@ -413,7 +416,7 @@ impl HidDevice {
     fn read_button_field(
         &self,
         caps: FieldCaps,
-        reports: &mut HashMap<u8, Result<Vec<u8>, u32>>,
+        reports: &mut ReportCache,
     ) -> Result<Field<bool>, HidError> {
         let result = reports
             .entry(caps.report_id)
@@ -442,7 +445,7 @@ impl HidDevice {
         &self,
         caps: FieldCaps,
         validate: impl Fn(u32, &str) -> Field<T>,
-        reports: &mut HashMap<u8, Result<Vec<u8>, u32>>,
+        reports: &mut ReportCache,
     ) -> Result<Field<T>, HidError> {
         let result = reports
             .entry(caps.report_id)
